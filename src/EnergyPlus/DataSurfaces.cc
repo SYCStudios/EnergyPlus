@@ -640,7 +640,9 @@ void SetSurfaceWindSpeedAt(EnergyPlusData &state)
             state.dataSurface->SurfOutWindSpeed(SurfNum) = state.dataEnvrn->WindSpeed;
         }
     } else {
-
+        // Neighboring surfaces are often at the same height, so reuse the last result
+        Real64 lastZ = -1.0;
+        Real64 lastWindSpeed = 0.0;
         for (int SurfNum = 1; SurfNum <= state.dataSurface->TotSurfaces; SurfNum++) {
             if (!state.dataSurface->Surface(SurfNum).ExtWind) {
                 continue;
@@ -652,7 +654,11 @@ void SetSurfaceWindSpeedAt(EnergyPlusData &state)
                 //  [Met] - at meterological Station, Height of measurement is usually 10m above ground
                 //  LocalWindSpeed = Windspeed [Met] * (Wind Boundary LayerThickness [Met]/Height [Met])**Wind Exponent[Met] &
                 //                     * (Height above ground / Site Wind Boundary Layer Thickness) ** Site Wind Exponent
-                state.dataSurface->SurfOutWindSpeed(SurfNum) = fac * std::pow(Z, state.dataEnvrn->SiteWindExp);
+                if (Z != lastZ) {
+                    lastZ = Z;
+                    lastWindSpeed = fac * std::pow(Z, state.dataEnvrn->SiteWindExp);
+                }
+                state.dataSurface->SurfOutWindSpeed(SurfNum) = lastWindSpeed;
             }
         }
     }

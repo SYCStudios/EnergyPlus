@@ -611,6 +611,8 @@ set(SRC
     SurfaceGroundHeatExchanger.hh
     SurfaceOctree.cc
     SurfaceOctree.hh
+    SurfaceRayBVH.cc
+    SurfaceRayBVH.hh
     SwimmingPool.cc
     SwimmingPool.hh
     SystemAvailabilityManager.cc

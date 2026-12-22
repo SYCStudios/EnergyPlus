@@ -47,6 +47,13 @@
 
 // EnergyPlus::SolarShading Unit Tests
 
+// C++ Headers
+#include <array>
+#include <cmath>
+#include <random>
+#include <utility>
+#include <vector>
+
 // Google Test Headers
 #include <gtest/gtest.h>
 
@@ -8145,4 +8152,129 @@ TEST_F(EnergyPlusFixture, CLIPLINE_Full)
         SCOPED_TRACE(msg);
         testclipline(t);
     }
+}
+
+// Plain Sutherland-Hodgman clipping of polygon 1 by polygon 2 in the integer coordinates used by SolarShading, with the same rounding and removal
+// of near-duplicate vertices as CLIPPOLY but none of its shortcuts
+static std::vector<std::pair<Real64, Real64>> referenceClip(std::vector<std::pair<Int64, Int64>> const &poly1,
+                                                            std::vector<std::pair<Int64, Int64>> const &poly2)
+{
+    std::vector<std::pair<Real64, Real64>> out(poly1.begin(), poly1.end());
+    for (size_t e = 0; e < poly2.size(); ++e) {
+        auto const &p0 = poly2[e];
+        auto const &p1 = poly2[(e + 1) % poly2.size()];
+        Real64 const A = p0.second - p1.second;
+        Real64 const B = p1.first - p0.first;
+        Real64 const C = p1.second * p0.first - p1.first * p0.second;
+        std::vector<std::pair<Real64, Real64>> const in = out;
+        out.clear();
+        auto add = [&](Real64 const x, Real64 const y) {
+            if (e + 1 == poly2.size()) {
+                for (auto const &v : out) {
+                    if (std::abs(x - v.first) <= 2.0 && std::abs(y - v.second) <= 2.0) {
+                        return;
+                    }
+                }
+            }
+            out.emplace_back(x, y);
+        };
+        for (size_t p = 0; p < in.size(); ++p) {
+            auto const &P = in[p];
+            auto const &Q = in[(p + in.size() - 1) % in.size()]; // previous vertex
+            bool const inP = P.first * A + P.second * B + C <= 0.0;
+            bool const inQ = Q.first * A + Q.second * B + C <= 0.0;
+            if (inP != inQ) {
+                Real64 const a = Q.second - P.second;
+                Real64 const b = P.first - Q.first;
+                Real64 const c = Q.first * P.second - Q.second * P.first;
+                Real64 const W_inv = 1.0 / (B * a - A * b);
+                add(nint64((C * b - B * c) * W_inv), nint64((A * c - C * a) * W_inv));
+            }
+            if (inP) {
+                add(P.first, P.second);
+            }
+        }
+        if (out.empty()) {
+            break;
+        }
+    }
+    return out;
+}
+
+TEST_F(EnergyPlusFixture, SolarShading_ClippingShortcutsMatchPlainClipping)
+{
+    auto &shd = *state->dataSolarShading;
+    state->dataSurface->MaxVerticesPerSurface = 4;
+    state->dataSysVars->SutherlandHodgman = true;
+    state->dataSysVars->SlaterBarsky = false;
+    int constexpr NoOverlap = 1; // as in SolarShading.cc
+    int constexpr maxVert = 20;
+    shd.MaxHCS = 10;
+    shd.MaxHCV = maxVert;
+    shd.MAXHCArrayBounds = maxVert;
+    shd.MAXHCArrayIncrement = maxVert;
+    for (auto *a : {&shd.HCX, &shd.HCY, &shd.HCA, &shd.HCB, &shd.HCC}) {
+        a->dimension(2 * shd.MaxHCS, maxVert + 1, 0);
+    }
+    for (auto *a : {&shd.XTEMP, &shd.YTEMP, &shd.ATEMP, &shd.BTEMP, &shd.CTEMP, &shd.XTEMP1, &shd.YTEMP1, &shd.XVS, &shd.YVS}) {
+        a->dimension(maxVert, 0.0);
+    }
+    shd.HCNV.dimension(2 * shd.MaxHCS, 0);
+    shd.HCAREA.dimension(2 * shd.MaxHCS, 0.0);
+    shd.HCT.dimension(2 * shd.MaxHCS, 0.0);
+
+    std::mt19937 gen(12345);
+    auto rnd = [&](Real64 const lo, Real64 const hi) { return lo + (hi - lo) * (gen() / 4294967296.0); };
+
+    // Clockwise parallelogram, optionally on a coarse grid so that polygons often share edges and corners
+    auto makeFigure = [&](int const figure, Real64 const spread, bool const onGrid) {
+        auto snap = [&](Real64 const v) { return onGrid ? std::round(v) : v; };
+        Real64 const x = snap(rnd(-spread, spread));
+        Real64 const y = snap(rnd(-spread, spread));
+        Real64 const w = snap(rnd(3.0, 6.0));
+        Real64 const h = snap(rnd(3.0, 6.0));
+        Real64 const sx = snap(rnd(-2.0, 2.0));
+        Real64 const sy = snap(rnd(-2.0, 2.0));
+        std::array<Real64, 4> const xs{x, x + sx, x + sx + w, x + w};
+        std::array<Real64, 4> const ys{y, y + h, y + h + sy, y + sy};
+        for (int i = 0; i < 4; ++i) {
+            shd.XVS(i + 1) = xs[i];
+            shd.YVS(i + 1) = ys[i];
+        }
+        HTRANS1(*state, figure, 4);
+        std::vector<std::pair<Int64, Int64>> v;
+        for (int i = 1; i <= 4; ++i) {
+            v.emplace_back(shd.HCX(figure, i), shd.HCY(figure, i));
+        }
+        return v;
+    };
+
+    int numMissed = 0;
+    int numOverlapped = 0;
+    for (int n = 0; n < 200000; ++n) {
+        bool const onGrid = n % 2 == 0;
+        auto const poly1 = makeFigure(1, 5.0, onGrid);
+        auto const poly2 = makeFigure(2, n % 3 == 0 ? 30.0 : 8.0, onGrid);
+        auto const expected = referenceClip(poly1, poly2);
+
+        int NV3 = -1;
+        shd.OverlapStatus = -1;
+        CLIPPOLY(*state, 1, 2, 4, 4, NV3);
+        if (expected.size() < 3) { // One or two remaining vertices are not an overlap either
+            ASSERT_LT(NV3, 3) << "case " << n;
+            ASSERT_EQ(NoOverlap, shd.OverlapStatus) << "case " << n;
+            ++numMissed;
+        } else {
+            ASSERT_EQ(static_cast<int>(expected.size()), NV3) << "case " << n;
+            ASSERT_NE(NoOverlap, shd.OverlapStatus) << "case " << n;
+            for (int i = 0; i < NV3; ++i) {
+                ASSERT_EQ(expected[i].first, shd.XTEMP(i + 1)) << "case " << n;
+                ASSERT_EQ(expected[i].second, shd.YTEMP(i + 1)) << "case " << n;
+            }
+            ++numOverlapped;
+        }
+    }
+    // Both outcomes must be well represented for this to mean anything
+    EXPECT_GT(numMissed, 20000);
+    EXPECT_GT(numOverlapped, 20000);
 }

@@ -255,6 +255,7 @@ set(test_src
     StringUtilities.unit.cc
     SurfaceGeometry.unit.cc
     SurfaceOctree.unit.cc
+    SurfaceRayBVH.unit.cc
     SurfaceGroundHeatExchanger.unit.cc
     SwimmingPool.unit.cc
     SystemAvailabilityManager.unit.cc

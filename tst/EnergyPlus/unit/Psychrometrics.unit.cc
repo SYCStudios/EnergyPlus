@@ -52,6 +52,7 @@
 #include "Fixtures/EnergyPlusFixture.hh"
 #include <EnergyPlus/Data/EnergyPlusData.hh>
 #include <EnergyPlus/DataErrorTracking.hh>
+#include <EnergyPlus/General.hh>
 #include <EnergyPlus/Psychrometrics.hh>
 
 using namespace EnergyPlus;
@@ -535,4 +536,26 @@ TEST_F(EnergyPlusFixture, Psychrometrics_PsyTwbFnTdbWPb_Test_Discontinuity)
 
     EXPECT_EQ(state->dataErrTracking->TotalSevereErrors, 0);
     EXPECT_EQ(state->dataErrTracking->TotalWarningErrors, 1); // IDF version object
+}
+
+TEST_F(EnergyPlusFixture, Psychrometrics_PsyTsatFnPb_SameAsUsingPsatCache)
+{
+    // PsyTsatFnPb evaluates the saturation pressure directly instead of through PsyPsatFnTemp. Results must be exactly the same.
+    state->init_state(*state);
+    state->dataPsychrometrics->useInterpolationPsychTsatFnPb = false;
+    for (Real64 PB = 0.01; PB < 5.0e5; PB *= 1.0037) {
+        if (PB > 611.0 && PB < 611.25) {
+            continue; // special case without iteration
+        }
+        Real64 tSat = 100.0;
+        Real64 X1 = 0.0;
+        Real64 Y1 = 0.0;
+        Real64 result = 0.0;
+        int converged = 0;
+        for (int iter = 1; iter <= 50 && converged != 1; ++iter) {
+            General::Iterate(result, 0.0001, tSat, PB - PsyPsatFnTemp(*state, tSat), X1, Y1, iter, converged);
+            tSat = result;
+        }
+        EXPECT_EQ(tSat, PsyTsatFnPbForTest(*state, PB)) << "PB = " << PB;
+    }
 }

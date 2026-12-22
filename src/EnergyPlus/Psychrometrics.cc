@@ -47,6 +47,7 @@
 
 // C++ Headers
 #include <cstdlib>
+#include <cstring>
 #include <format>
 
 // EnergyPlus Headers
@@ -627,89 +628,26 @@ namespace Psychrometrics {
     }
 #endif
 
-#ifdef EP_cache_PsyPsatFnTemp
-
-    Real64 PsyPsatFnTemp_raw([[maybe_unused]] EnergyPlusData &state,
-                             Real64 const T,                                    // dry-bulb temperature {C}
-                             [[maybe_unused]] std::string_view const CalledFrom // routine this function was called from (error messages)
-    )
-
-#else
-
-    Real64 PsyPsatFnTemp(EnergyPlusData &state,
-                         Real64 const T,                                    // dry-bulb temperature {C}
-                         [[maybe_unused]] std::string_view const CalledFrom // routine this function was called from (error messages)
-    )
-#endif
+    // The temperature at which PsyPsatFnTemp evaluates the saturation pressure for temperature T
+    static Real64 roundToPsatCacheGrid(Real64 const T)
     {
-        // FUNCTION INFORMATION:
-        //       AUTHOR         George Shih
-        //       DATE WRITTEN   May 1976
-        //       MODIFIED       NA
-        //       RE-ENGINEERED  Nov 2003; Rahul Chillar
+#ifdef EP_cache_PsyPsatFnTemp
+        std::uint64_t constexpr Grid_Shift = 64 - 12 - psatprecision_bits;
+        Int64 tag;
+        std::memcpy(&tag, &T, sizeof(tag));
+        tag = (tag >> Grid_Shift) << Grid_Shift;
+        Real64 rounded;
+        std::memcpy(&rounded, &tag, sizeof(rounded));
+        return rounded;
+#else
+        return T;
+#endif
+    }
 
-        // PURPOSE OF THIS FUNCTION:
-        // This function provides the saturation pressure as a function of temperature.
-
-        // METHODOLOGY EMPLOYED:
-        // Hyland & Wexler Formulation, range -100C to 200C
-
-        // REFERENCES:
-        // ASHRAE HANDBOOK OF FUNDAMENTALS, 2005, Chap 6 (Psychrometrics), Eqn 5 & 6.
-        // Compared to Table 3 values (August 2007) with average error of 0.00%, max .30%,
-        // min -.39%.  (Spreadsheet available on request - Lawrie).
-
-        // Note: the ASHRAE Handbook of Fundamentals  is being slightly inaccurate in its wording,
-        // and referring to Eq 5 applying to -100°C to 0°C and Eq 6 applying to 0°C to 200°C
-        // In fact, it is **not** 0°C, but the triple-point of water, which is 0.01°C. Evaluating the Eq 5 and 6 up to and from the triple-point
-        // is removing the discontinuity altogether.
-
-        // USE STATEMENTS:
-
-        // Return value
+    // Saturation pressure {Pascals} as a function of dry-bulb temperature {C}, without range checks or caching
+    static Real64 saturationPressure(Real64 const T)
+    {
         Real64 Pascal; // result=> saturation pressure {Pascals}
-
-        // Locals
-        // FUNCTION ARGUMENT DEFINITIONS:
-
-        // FUNCTION PARAMETER DEFINITIONS:
-
-        // INTERFACE BLOCK SPECIFICATIONS
-        // na
-
-        // DERIVED TYPE DEFINITIONS
-        // na
-
-        // FUNCTION LOCAL VARIABLE DECLARATIONS:
-
-#ifdef EP_psych_stats
-        ++state.dataPsychCache->NumTimesCalled[static_cast<int>(PsychrometricFunction::PsatFnTemp)];
-#endif
-
-        // CHECK T IN RANGE.
-#ifdef EP_psych_errors
-        if (!state.dataGlobal->WarmupFlag) {
-            if (T <= -100.0 || T >= 200.0) {
-                if (state.dataPsychrometrics->iPsyErrIndex[static_cast<int>(PsychrometricFunction::PsatFnTemp)] == 0) {
-                    ShowWarningMessage(state, "Temperature out of range [-100. to 200.] (PsyPsatFnTemp)");
-                    if (!CalledFrom.empty()) {
-                        ShowContinueErrorTimeStamp(state, std::format(" Routine={},", CalledFrom));
-                    } else {
-                        ShowContinueErrorTimeStamp(state, " Routine=Unknown,");
-                    }
-                    ShowContinueError(state, std::format(" Input Temperature={:.2f}", T));
-                }
-                ShowRecurringWarningErrorAtEnd(state,
-                                               "Temperature out of range [-100. to 200.] (PsyPsatFnTemp)",
-                                               state.dataPsychrometrics->iPsyErrIndex[static_cast<int>(PsychrometricFunction::PsatFnTemp)],
-                                               T,
-                                               T,
-                                               _,
-                                               "C",
-                                               "C");
-            }
-        }
-#endif
 
         // Convert temperature from Centigrade to Kelvin.
         Real64 const Tkel(T + Constant::Kelvin); // Dry-bulb in REAL(r64) for function passing
@@ -770,6 +708,92 @@ namespace Psychrometrics {
         }
 #endif
         return Pascal;
+    }
+
+#ifdef EP_cache_PsyPsatFnTemp
+
+    Real64 PsyPsatFnTemp_raw([[maybe_unused]] EnergyPlusData &state,
+                             Real64 const T,                                    // dry-bulb temperature {C}
+                             [[maybe_unused]] std::string_view const CalledFrom // routine this function was called from (error messages)
+    )
+
+#else
+
+    Real64 PsyPsatFnTemp(EnergyPlusData &state,
+                         Real64 const T,                                    // dry-bulb temperature {C}
+                         [[maybe_unused]] std::string_view const CalledFrom // routine this function was called from (error messages)
+    )
+#endif
+    {
+        // FUNCTION INFORMATION:
+        //       AUTHOR         George Shih
+        //       DATE WRITTEN   May 1976
+        //       MODIFIED       NA
+        //       RE-ENGINEERED  Nov 2003; Rahul Chillar
+
+        // PURPOSE OF THIS FUNCTION:
+        // This function provides the saturation pressure as a function of temperature.
+
+        // METHODOLOGY EMPLOYED:
+        // Hyland & Wexler Formulation, range -100C to 200C
+
+        // REFERENCES:
+        // ASHRAE HANDBOOK OF FUNDAMENTALS, 2005, Chap 6 (Psychrometrics), Eqn 5 & 6.
+        // Compared to Table 3 values (August 2007) with average error of 0.00%, max .30%,
+        // min -.39%.  (Spreadsheet available on request - Lawrie).
+
+        // Note: the ASHRAE Handbook of Fundamentals  is being slightly inaccurate in its wording,
+        // and referring to Eq 5 applying to -100°C to 0°C and Eq 6 applying to 0°C to 200°C
+        // In fact, it is **not** 0°C, but the triple-point of water, which is 0.01°C. Evaluating the Eq 5 and 6 up to and from the triple-point
+        // is removing the discontinuity altogether.
+
+        // USE STATEMENTS:
+
+        // Return value
+
+        // Locals
+        // FUNCTION ARGUMENT DEFINITIONS:
+
+        // FUNCTION PARAMETER DEFINITIONS:
+
+        // INTERFACE BLOCK SPECIFICATIONS
+        // na
+
+        // DERIVED TYPE DEFINITIONS
+        // na
+
+        // FUNCTION LOCAL VARIABLE DECLARATIONS:
+
+#ifdef EP_psych_stats
+        ++state.dataPsychCache->NumTimesCalled[static_cast<int>(PsychrometricFunction::PsatFnTemp)];
+#endif
+
+        // CHECK T IN RANGE.
+#ifdef EP_psych_errors
+        if (!state.dataGlobal->WarmupFlag) {
+            if (T <= -100.0 || T >= 200.0) {
+                if (state.dataPsychrometrics->iPsyErrIndex[static_cast<int>(PsychrometricFunction::PsatFnTemp)] == 0) {
+                    ShowWarningMessage(state, "Temperature out of range [-100. to 200.] (PsyPsatFnTemp)");
+                    if (!CalledFrom.empty()) {
+                        ShowContinueErrorTimeStamp(state, std::format(" Routine={},", CalledFrom));
+                    } else {
+                        ShowContinueErrorTimeStamp(state, " Routine=Unknown,");
+                    }
+                    ShowContinueError(state, std::format(" Input Temperature={:.2f}", T));
+                }
+                ShowRecurringWarningErrorAtEnd(state,
+                                               "Temperature out of range [-100. to 200.] (PsyPsatFnTemp)",
+                                               state.dataPsychrometrics->iPsyErrIndex[static_cast<int>(PsychrometricFunction::PsatFnTemp)],
+                                               T,
+                                               T,
+                                               _,
+                                               "C",
+                                               "C");
+            }
+        }
+#endif
+
+        return saturationPressure(T);
     }
 
 #ifdef EP_psych_errors
@@ -1375,8 +1399,14 @@ namespace Psychrometrics {
                 for (iter = 1; iter <= itmax; ++iter) {
 
                     // Calculate saturation pressure for estimated boiling temperature
-                    pSat = PsyPsatFnTemp(
-                        state, tSat, (CalledFrom_empty ? PsyRoutineNames[static_cast<int>(PsychrometricFunction::TsatFnPb)] : CalledFrom));
+                    if (tSat > -99.0 && tSat < 199.0) {
+                        // Successive guesses are almost never found in the saturation pressure cache, so going through it costs more than
+                        // it saves. Evaluate at the same rounded temperature the cache uses so that the result is unchanged.
+                        pSat = saturationPressure(roundToPsatCacheGrid(tSat));
+                    } else { // Near the limits, where warnings are issued
+                        pSat = PsyPsatFnTemp(
+                            state, tSat, (CalledFrom_empty ? PsyRoutineNames[static_cast<int>(PsychrometricFunction::TsatFnPb)] : CalledFrom));
+                    }
 
                     // Compare with specified pressure and update estimate of temperature
                     error = Press - pSat;
