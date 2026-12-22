@@ -247,6 +247,7 @@ set(test_src
     SiteShallowGroundTemperatures.unit.cc
     SizeWaterHeatingCoil.unit.cc
     SizingAnalysisObjects.unit.cc
+    SizingCache.unit.cc
     SizingManager.unit.cc
     SolarCollectors.unit.cc
     SolarShading.unit.cc

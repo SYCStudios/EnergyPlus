@@ -5019,6 +5019,21 @@ void CalcPerSolarBeam(EnergyPlusData &state,
     }
     // Initialize/update the Complex Fenestration geometry and optical properties
     UpdateComplexWindows(state);
+
+    // Sizing periods and design days often share a date, and then have the same sun positions and shadows
+    bool const canReuse = canReuseSolarBeamResults(state);
+    std::vector<Real64> key;
+    if (canReuse) {
+        key = solarBeamKey(state, AvgEqOfTime, AvgSinSolarDeclin, AvgCosSolarDeclin);
+        if (restoreSolarBeamResult(state, key)) {
+            return;
+        }
+    }
+    auto const numTracked = [&state]() {
+        return state.dataSolarShading->NumTooManyFigures + state.dataSolarShading->NumTooManyVertices + state.dataSolarShading->NumBaseSubSurround;
+    };
+    int const numTrackedBefore = numTracked();
+
     if (!state.dataSysVars->DetailedSolarTimestepIntegration) {
         for (iHour = 1; iHour <= 24; ++iHour) { // Do for all hours.
             for (TS = 1; TS <= state.dataGlobal->TimeStepsInHour; ++TS) {
@@ -5028,6 +5043,141 @@ void CalcPerSolarBeam(EnergyPlusData &state,
     } else {
         FigureSolarBeamAtTimestep(state, state.dataGlobal->HourOfDay, state.dataGlobal->TimeStep);
     }
+
+    // Problems are counted each time they occur, so a calculation that found any has to be repeated to keep the counts right
+    if (canReuse && numTracked() == numTrackedBefore) {
+        storeSolarBeamResult(state, std::move(key));
+    }
+}
+
+std::size_t SolarBeamResult::bytes() const
+{
+    return sizeof(Real64) * (key.size() + sunlitFrac.size() + sunlitFracWithoutReveal.size() + cosIncAng.size() + sunlitFracHR.size() +
+                             cosIncAngHR.size() + outProjSLFracMult.size() + inOutProjSLFracMult.size() + surfSunlitArea.size() +
+                             surfSunCosTheta.size() + backSurfOverlapArea.size()) +
+           sizeof(int) * (revealStatus.size() + backSurfNum.size()) + sizeof(std::size_t) * backSurfIndex.size();
+}
+
+bool canReuseSolarBeamResults(EnergyPlusData &state)
+{
+    // Only sizing periods and design days are likely to repeat a date. The remaining conditions are options for which the
+    // results depend on more than solarBeamKey covers, or for which other results are calculated along the way.
+    using DataSystemVariables::ShadingMethod;
+    return state.dataGlobal->KindOfSim != Constant::KindOfSim::RunPeriodWeather && !state.dataSysVars->DetailedSolarTimestepIntegration &&
+           state.dataSysVars->shadingMethod != ShadingMethod::Scheduled && state.dataSysVars->shadingMethod != ShadingMethod::Imported &&
+           !(state.dataSysVars->DetailedSkyDiffuseAlgorithm && state.dataSurface->ShadingTransmittanceVaries) &&
+           state.dataEnvrn->varyingOrientationSched == nullptr && state.dataWindowComplexManager->NumComplexWind == 0;
+}
+
+std::vector<Real64>
+solarBeamKey(EnergyPlusData &state, Real64 const AvgEqOfTime, Real64 const AvgSinSolarDeclin, Real64 const AvgCosSolarDeclin)
+{
+    std::vector<Real64> key{AvgEqOfTime, AvgSinSolarDeclin, AvgCosSolarDeclin};
+
+    // Shading surface transmittance schedules, in order of first use
+    std::vector<Sched::Schedule *> scheds;
+    for (auto const &surf : state.dataSurface->Surface) {
+        if (surf.IsTransparent || surf.shadowSurfSched == nullptr ||
+            std::find(scheds.begin(), scheds.end(), surf.shadowSurfSched) != scheds.end()) {
+            continue;
+        }
+        scheds.push_back(surf.shadowSurfSched);
+        for (int hour = 1; hour <= Constant::iHoursInDay; ++hour) {
+            key.push_back(surf.shadowSurfSched->getHrTsVal(state, hour));
+            for (int timestep = 1; timestep <= state.dataGlobal->TimeStepsInHour; ++timestep) {
+                key.push_back(surf.shadowSurfSched->getHrTsVal(state, hour, timestep));
+            }
+        }
+    }
+    return key;
+}
+
+void storeSolarBeamResult(EnergyPlusData &state, std::vector<Real64> &&key)
+{
+    std::size_t constexpr maxBytes = 256u * 1024u * 1024u; // Limit on the memory used by all stored results
+
+    auto const copy = [](auto const &from, auto &to) { to.assign(from.data(), from.data() + from.size()); };
+    auto const &s_surf = state.dataSurface;
+    auto const &s_heatBal = state.dataHeatBal;
+    auto &s_shading = state.dataSolarShading;
+
+    SolarBeamResult result;
+    result.key = std::move(key);
+    copy(s_heatBal->SurfSunlitFrac, result.sunlitFrac);
+    copy(s_heatBal->SurfSunlitFracWithoutReveal, result.sunlitFracWithoutReveal);
+    copy(s_heatBal->SurfCosIncAng, result.cosIncAng);
+    copy(s_heatBal->SurfSunlitFracHR, result.sunlitFracHR);
+    copy(s_heatBal->SurfCosIncAngHR, result.cosIncAngHR);
+    copy(s_shading->SurfSunlitArea, result.surfSunlitArea);
+    copy(s_shading->SurfSunCosTheta, result.surfSunCosTheta);
+    copy(s_shading->SurfWinRevealStatus, result.revealStatus);
+    for (auto const &window : s_surf->SurfaceWindow) {
+        result.outProjSLFracMult.insert(result.outProjSLFracMult.end(), window.OutProjSLFracMult.begin(), window.OutProjSLFracMult.end());
+        result.inOutProjSLFracMult.insert(result.inOutProjSLFracMult.end(), window.InOutProjSLFracMult.begin(), window.InOutProjSLFracMult.end());
+    }
+    assert(s_heatBal->SurfWinBackSurfaces.size() == s_heatBal->SurfWinOverlapAreas.size());
+    for (std::size_t i = 0; i < s_heatBal->SurfWinBackSurfaces.size(); ++i) {
+        if (s_heatBal->SurfWinBackSurfaces[i] != 0 || s_heatBal->SurfWinOverlapAreas[i] != 0.0) {
+            result.backSurfIndex.push_back(i);
+            result.backSurfNum.push_back(s_heatBal->SurfWinBackSurfaces[i]);
+            result.backSurfOverlapArea.push_back(s_heatBal->SurfWinOverlapAreas[i]);
+        }
+    }
+
+    std::size_t total = result.bytes();
+    if (total > maxBytes) {
+        return;
+    }
+    for (auto const &stored : s_shading->solarBeamResults) {
+        total += stored.bytes();
+    }
+    while (total > maxBytes) {
+        total -= s_shading->solarBeamResults.front().bytes();
+        s_shading->solarBeamResults.pop_front();
+    }
+    s_shading->solarBeamResults.push_back(std::move(result));
+}
+
+bool restoreSolarBeamResult(EnergyPlusData &state, std::vector<Real64> const &key)
+{
+    auto &s_surf = state.dataSurface;
+    auto &s_heatBal = state.dataHeatBal;
+    auto &s_shading = state.dataSolarShading;
+
+    auto const found = std::find_if(s_shading->solarBeamResults.begin(), s_shading->solarBeamResults.end(), [&key](SolarBeamResult const &stored) {
+        return stored.key == key;
+    });
+    if (found == s_shading->solarBeamResults.end()) {
+        return false;
+    }
+
+    auto const copy = [](auto const &from, auto &to) {
+        assert(from.size() == to.size());
+        std::copy(from.begin(), from.end(), to.data());
+    };
+    copy(found->sunlitFrac, s_heatBal->SurfSunlitFrac);
+    copy(found->sunlitFracWithoutReveal, s_heatBal->SurfSunlitFracWithoutReveal);
+    copy(found->cosIncAng, s_heatBal->SurfCosIncAng);
+    copy(found->sunlitFracHR, s_heatBal->SurfSunlitFracHR);
+    copy(found->cosIncAngHR, s_heatBal->SurfCosIncAngHR);
+    copy(found->surfSunlitArea, s_shading->SurfSunlitArea);
+    copy(found->surfSunCosTheta, s_shading->SurfSunCosTheta);
+    copy(found->revealStatus, s_shading->SurfWinRevealStatus);
+    auto outProj = found->outProjSLFracMult.begin();
+    auto inOutProj = found->inOutProjSLFracMult.begin();
+    for (auto &window : s_surf->SurfaceWindow) {
+        std::copy_n(outProj, window.OutProjSLFracMult.size(), window.OutProjSLFracMult.begin());
+        std::copy_n(inOutProj, window.InOutProjSLFracMult.size(), window.InOutProjSLFracMult.begin());
+        outProj += window.OutProjSLFracMult.size();
+        inOutProj += window.InOutProjSLFracMult.size();
+    }
+    // The caller has set all other entries to zero
+    for (std::size_t i = 0; i < found->backSurfIndex.size(); ++i) {
+        s_heatBal->SurfWinBackSurfaces[found->backSurfIndex[i]] = found->backSurfNum[i];
+        s_heatBal->SurfWinOverlapAreas[found->backSurfIndex[i]] = found->backSurfOverlapArea[i];
+    }
+    ++s_shading->numSolarBeamReuses;
+    return true;
 }
 
 void FigureSunCosines(EnergyPlusData &state,

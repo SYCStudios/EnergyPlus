@@ -588,6 +588,8 @@ set(SRC
     SingleDuct.hh
     SizingAnalysisObjects.cc
     SizingAnalysisObjects.hh
+    SizingCache.cc
+    SizingCache.hh
     SizingManager.cc
     SizingManager.hh
     SolarCollectors.cc

@@ -77,6 +77,7 @@
 #include <EnergyPlus/ScheduleManager.hh>
 #include <EnergyPlus/SimAirServingZones.hh>
 #include <EnergyPlus/SingleDuct.hh>
+#include <EnergyPlus/SizingCache.hh>
 #include <EnergyPlus/SizingManager.hh>
 #include <EnergyPlus/UtilityRoutines.hh>
 #include <EnergyPlus/WeatherManager.hh>
@@ -227,6 +228,15 @@ void ManageSizing(EnergyPlusData &state)
         state.dataGlobal->KickOffSizing = true;
         SetupZoneSizing(state, ErrorsFound); // Should only be done ONCE
         state.dataGlobal->KickOffSizing = false;
+
+        SizingCache::ZoneSizingCache const savedResults(state);
+        if (savedResults.restore(state, LastMonth, LastDayOfMonth)) {
+            numZoneSizeIter = 0;
+            state.dataGlobal->WarmupFlag = false;
+            UpdateZoneSizing(state, Constant::CallIndicator::EndZoneSizingCalc);
+            UpdateFacilitySizing(state, Constant::CallIndicator::EndZoneSizingCalc);
+            state.dataSize->ZoneSizingRunDone = true;
+        }
 
         for (int iZoneCalcIter = 1; iZoneCalcIter <= numZoneSizeIter; ++iZoneCalcIter) { // normally this is performed once but if load component
             // report is requested, these are repeated with a pulse in
@@ -388,6 +398,9 @@ void ManageSizing(EnergyPlusData &state)
             } // ... End environment loop
 
             if (NumSizingPeriodsPerformed > 0) {
+                if (!ErrorsFound) {
+                    savedResults.save(state, LastMonth, LastDayOfMonth);
+                }
                 UpdateZoneSizing(state, Constant::CallIndicator::EndZoneSizingCalc);
                 UpdateFacilitySizing(state, Constant::CallIndicator::EndZoneSizingCalc);
                 state.dataSize->ZoneSizingRunDone = true;

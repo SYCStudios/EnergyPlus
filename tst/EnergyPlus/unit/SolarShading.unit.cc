@@ -911,6 +911,65 @@ TEST_F(EnergyPlusFixture, SolarShadingTest_FigureSolarBeamAtTimestep)
     int windowSurfNum = Util::FindItemInList("ZN001:WALL-SOUTH:WIN001", state->dataSurface->Surface);
     EXPECT_NEAR(0.6504, state->dataSolarShading->SurfDifShdgRatioIsoSkyHRTS(4, 9, windowSurfNum), 0.0001);
     EXPECT_NEAR(0.9152, state->dataSolarShading->SurfDifShdgRatioHorizHRTS(4, 9, windowSurfNum), 0.0001);
+
+    // Design days that share a date reuse the shadowing results, which must be the same as calculating them again
+    state->dataSysVars->DetailedSkyDiffuseAlgorithm = false;
+    state->dataGlobal->KindOfSim = Constant::KindOfSim::DesignDay;
+    state->dataGlobal->KickOffSizing = false;
+    state->dataGlobal->KickOffSimulation = false;
+    state->dataGlobal->TimeStepZone = 1.0 / state->dataGlobal->TimeStepsInHour;
+    state->dataEnvrn->SinLatitude = std::sin(0.7);
+    state->dataEnvrn->CosLatitude = std::cos(0.7);
+    auto &results = state->dataSolarShading->solarBeamResults;
+    auto const sunlit = [this]() {
+        auto const &a = state->dataHeatBal->SurfSunlitFrac;
+        return std::vector<Real64>(a.data(), a.data() + a.size());
+    };
+    auto const overlap = [this]() {
+        auto const &a = state->dataHeatBal->SurfWinOverlapAreas;
+        return std::vector<Real64>(a.data(), a.data() + a.size());
+    };
+    auto const calc = [this](Real64 const sinDeclin) { CalcPerSolarBeam(*state, 0.0, sinDeclin, std::sqrt(1.0 - sinDeclin * sinDeclin)); };
+
+    calc(0.35);
+    auto const summerSunlit = sunlit();
+    auto const summerOverlap = overlap();
+    EXPECT_EQ(1u, results.size());
+    calc(-0.35);
+    EXPECT_NE(summerSunlit, sunlit());
+    EXPECT_EQ(2u, results.size());
+    EXPECT_EQ(0, state->dataSolarShading->numSolarBeamReuses);
+    calc(0.35); // same date as the first
+    EXPECT_EQ(summerSunlit, sunlit());
+    EXPECT_EQ(summerOverlap, overlap());
+    EXPECT_EQ(2u, results.size());
+    EXPECT_EQ(1, state->dataSolarShading->numSolarBeamReuses);
+
+    results.clear();
+    calc(0.35); // and the same again when nothing is stored
+    EXPECT_EQ(summerSunlit, sunlit());
+    EXPECT_EQ(1, state->dataSolarShading->numSolarBeamReuses);
+
+    // A different transmittance schedule value on the same date must not use the stored results
+    auto const key = solarBeamKey(*state, 0.0, 0.35, 0.9);
+    int numScheduled = 0;
+    for (auto &surf : state->dataSurface->Surface) {
+        if (surf.shadowSurfSched != nullptr) {
+            surf.shadowSurfSched = Sched::GetScheduleAlwaysOn(*state);
+            surf.IsTransparent = false;
+            ++numScheduled;
+        }
+    }
+    EXPECT_GT(numScheduled, 0);
+    EXPECT_NE(key, solarBeamKey(*state, 0.0, 0.35, 0.9));
+
+    // Not reused for weather file run periods or when sun positions are updated each time step
+    EXPECT_TRUE(canReuseSolarBeamResults(*state));
+    state->dataGlobal->KindOfSim = Constant::KindOfSim::RunPeriodWeather;
+    EXPECT_FALSE(canReuseSolarBeamResults(*state));
+    state->dataGlobal->KindOfSim = Constant::KindOfSim::DesignDay;
+    state->dataSysVars->DetailedSolarTimestepIntegration = true;
+    EXPECT_FALSE(canReuseSolarBeamResults(*state));
 }
 
 TEST_F(EnergyPlusFixture, SolarShadingTest_ExternalShadingIO)
