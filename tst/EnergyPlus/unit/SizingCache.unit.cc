@@ -102,6 +102,7 @@ TEST(SizingCache, CanonicalInputIsTheSameForTheSameModel)
     changed["SpaceList"]["All"]["spaces"] = json::array({{{"space_name", "B"}}, {{"space_name", "A"}}});
     changed["Shading:Zone:Detailed"]["Shade"]["base_surface_name"] = "A roof"; // same zone
     changed["RunPeriod"]["Year"]["end_month"] = 1;
+    changed["RunPeriod"]["Another"] = {{"begin_month", 6}, {"end_month", 7}, {"day_of_week_for_start_day", "Monday"}};
     changed["Output:Variable"]["Output:Variable 2"] = {{"variable_name", "Zone Air Relative Humidity"}};
     changed["OutputControl:Table:Style"]["OutputControl:Table:Style 1"] = {{"column_separator", "HTML"}};
     EXPECT_EQ(expected, SizingCache::canonicalInput(changed));
@@ -127,6 +128,14 @@ TEST(SizingCache, CanonicalInputDiffersForOtherModels)
 
     changed = model;
     changed["Zone"]["A"]["multiplier"] = 2;
+    EXPECT_NE(expected, SizingCache::canonicalInput(changed));
+
+    changed = model; // The location is then taken from the input and not from the weather file
+    changed.erase("RunPeriod");
+    EXPECT_NE(expected, SizingCache::canonicalInput(changed));
+
+    changed = model;
+    changed["RunPeriod"]["Year"]["use_weather_file_daylight_saving_period"] = "No";
     EXPECT_NE(expected, SizingCache::canonicalInput(changed));
 
     changed = model;

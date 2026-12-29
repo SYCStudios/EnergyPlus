@@ -145,9 +145,12 @@ namespace {
         if (objectType == "Output:Diagnostics") { // Includes options that change how shading is calculated
             return true;
         }
-        return !objectType.starts_with("Output:") && !objectType.starts_with("OutputControl:") && !objectType.starts_with("LifeCycleCost:") &&
-               objectType != "RunPeriod" && objectType != "RunPeriod:CustomRange";
+        return !objectType.starts_with("Output:") && !objectType.starts_with("OutputControl:") && !objectType.starts_with("LifeCycleCost:");
     }
+
+    // The dates of a run period do not matter for zone sizing. That there is one does: the location then comes from the weather file.
+    constexpr std::array<std::string_view, 7> runPeriodDates{
+        "begin_month", "begin_day_of_month", "begin_year", "end_month", "end_day_of_month", "end_year", "day_of_week_for_start_day"};
 
     // Binary files with the same sequence of values for reading and writing
     class Writer
@@ -464,6 +467,16 @@ std::vector<std::string> canonicalInput(json const &epJSON)
             fields.erase("idf_order");
             fields.erase("idf_max_fields");
             fields.erase("idf_max_extensible_fields");
+            if (objectType == "RunPeriod" || objectType == "RunPeriod:CustomRange") {
+                for (std::string_view const date : runPeriodDates) {
+                    fields.erase(std::string(date));
+                }
+                std::string const text = "RunPeriod\n\n" + fields.dump();
+                if (std::find(texts.begin(), texts.end(), text) == texts.end()) { // Several that only differ in dates count once
+                    texts.push_back(text);
+                }
+                continue;
+            }
             if (objectType == "Shading:Zone:Detailed" && surfaces != epJSON.end()) {
                 // OpenStudio attaches a shade to any one of the surfaces of the zone. Only the zone matters.
                 auto const baseSurface = surfaces->find(fields.value("base_surface_name", ""));
@@ -538,6 +551,15 @@ ZoneSizingCache::ZoneSizingCache(EnergyPlusData &state)
             key += environment.Title + '\n';
         }
     }
+    // The location in the input, or in the weather file. It decides the density of the air.
+    auto const &s_env = state.dataEnvrn;
+    key += std::format("{} {} {} {} {} {}\n",
+                       s_env->Latitude,
+                       s_env->Longitude,
+                       s_env->TimeZoneNumber,
+                       s_env->Elevation,
+                       s_env->StdBaroPress,
+                       s_env->StdRhoAir);
     key += readFile(state.files.inputWeatherFilePath.filePath);
     key += readFile(state.files.inStatFilePath.filePath);
     for (std::string const &text : canonicalInput(state.dataInputProcessing->inputProcessor->epJSON)) {
