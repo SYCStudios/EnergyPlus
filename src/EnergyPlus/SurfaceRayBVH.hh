@@ -51,9 +51,7 @@
 // EnergyPlus Headers
 #include <EnergyPlus/EPVector.hh>
 #include <EnergyPlus/EnergyPlus.hh>
-
-// ObjexxFCL Headers
-#include <ObjexxFCL/Vector3.hh>
+#include <EnergyPlus/Geometry/Vector3D.hh>
 
 // C++ Headers
 #include <algorithm>
@@ -77,8 +75,6 @@ namespace DataSurfaces {
 class SurfaceRayBVH
 {
 public:
-    using Vec3 = ObjexxFCL::Vector3<Real64>;
-
     // Build over the given surface numbers. SurfaceData::set_computed_geometry must have been called for them.
     void build(EPVector<DataSurfaces::SurfaceData> const &surfaces, std::vector<int> const &candidates);
 
@@ -89,7 +85,7 @@ public:
     }
 
     // True if predicate(surfNum) is true for any surface whose box is touched by the ray. Order of testing is unspecified.
-    template <typename Predicate> bool anyHit(Vec3 const &origin, Vec3 const &dir, Predicate const &predicate) const
+    template <typename Predicate> bool anyHit(Vector3D const &origin, Vector3D const &dir, Predicate const &predicate) const
     {
         if (nodes.empty()) {
             return false;

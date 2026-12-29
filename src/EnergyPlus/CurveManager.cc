@@ -138,9 +138,7 @@ namespace Curve {
 
         for (auto *c : state.dataCurveManager->curves) {
             c->output = Node::SensedNodeFlagValue;
-            for (auto &i : c->inputs) { // Not a good pattern
-                i = Node::SensedNodeFlagValue;
-            }
+            std::fill(c->inputs.begin(), c->inputs.end(), Node::SensedNodeFlagValue);
         }
     }
 
@@ -149,7 +147,7 @@ namespace Curve {
         commonEnvironInit(state);
         this->inputs[0] = V1;
 
-        V1 = max(min(V1, this->inputLimits[0].max), this->inputLimits[0].min);
+        V1 = std::clamp(V1, this->inputLimits[0].min, this->inputLimits[0].max);
 
         Real64 Val = 0.0;
 
@@ -239,8 +237,8 @@ namespace Curve {
         this->inputs[0] = V1;
         this->inputs[1] = V2;
 
-        V1 = max(min(V1, this->inputLimits[0].max), this->inputLimits[0].min);
-        V2 = max(min(V2, this->inputLimits[1].max), this->inputLimits[1].min);
+        V1 = std::clamp(V1, this->inputLimits[0].min, this->inputLimits[0].max);
+        V2 = std::clamp(V2, this->inputLimits[1].min, this->inputLimits[1].max);
 
         Real64 Val = 0.0;
 
@@ -300,9 +298,9 @@ namespace Curve {
         this->inputs[1] = V2;
         this->inputs[2] = V3;
 
-        V1 = max(min(V1, this->inputLimits[0].max), this->inputLimits[0].min);
-        V2 = max(min(V2, this->inputLimits[1].max), this->inputLimits[1].min);
-        V3 = max(min(V3, this->inputLimits[2].max), this->inputLimits[2].min);
+        V1 = std::clamp(V1, this->inputLimits[0].min, this->inputLimits[0].max);
+        V2 = std::clamp(V2, this->inputLimits[1].min, this->inputLimits[1].max);
+        V3 = std::clamp(V3, this->inputLimits[2].min, this->inputLimits[2].max);
 
         Real64 Val = 0.0;
 
@@ -355,10 +353,10 @@ namespace Curve {
         this->inputs[2] = V3;
         this->inputs[3] = V4;
 
-        V1 = max(min(V1, this->inputLimits[0].max), this->inputLimits[0].min);
-        V2 = max(min(V2, this->inputLimits[1].max), this->inputLimits[1].min);
-        V3 = max(min(V3, this->inputLimits[2].max), this->inputLimits[2].min);
-        V4 = max(min(V4, this->inputLimits[3].max), this->inputLimits[3].min);
+        V1 = std::clamp(V1, this->inputLimits[0].min, this->inputLimits[0].max);
+        V2 = std::clamp(V2, this->inputLimits[1].min, this->inputLimits[1].max);
+        V3 = std::clamp(V3, this->inputLimits[2].min, this->inputLimits[2].max);
+        V4 = std::clamp(V4, this->inputLimits[3].min, this->inputLimits[3].max);
 
         Real64 Val = 0.0;
 
@@ -399,11 +397,11 @@ namespace Curve {
         this->inputs[3] = V4;
         this->inputs[4] = V5;
 
-        V1 = max(min(V1, this->inputLimits[0].max), this->inputLimits[0].min);
-        V2 = max(min(V2, this->inputLimits[1].max), this->inputLimits[1].min);
-        V3 = max(min(V3, this->inputLimits[2].max), this->inputLimits[2].min);
-        V4 = max(min(V4, this->inputLimits[3].max), this->inputLimits[3].min);
-        V5 = max(min(V5, this->inputLimits[4].max), this->inputLimits[4].min);
+        V1 = std::clamp(V1, this->inputLimits[0].min, this->inputLimits[0].max);
+        V2 = std::clamp(V2, this->inputLimits[1].min, this->inputLimits[1].max);
+        V3 = std::clamp(V3, this->inputLimits[2].min, this->inputLimits[2].max);
+        V4 = std::clamp(V4, this->inputLimits[3].min, this->inputLimits[3].max);
+        V5 = std::clamp(V5, this->inputLimits[4].min, this->inputLimits[4].max);
 
         Real64 Val = 0.0;
 
@@ -445,12 +443,12 @@ namespace Curve {
         this->inputs[4] = V5;
         this->inputs[5] = V6;
 
-        V1 = max(min(V1, this->inputLimits[0].max), this->inputLimits[0].min);
-        V2 = max(min(V2, this->inputLimits[1].max), this->inputLimits[1].min);
-        V3 = max(min(V3, this->inputLimits[2].max), this->inputLimits[2].min);
-        V4 = max(min(V4, this->inputLimits[3].max), this->inputLimits[3].min);
-        V5 = max(min(V5, this->inputLimits[4].max), this->inputLimits[4].min);
-        V6 = max(min(V6, this->inputLimits[5].max), this->inputLimits[5].min);
+        V1 = std::clamp(V1, this->inputLimits[0].min, this->inputLimits[0].max);
+        V2 = std::clamp(V2, this->inputLimits[1].min, this->inputLimits[1].max);
+        V3 = std::clamp(V3, this->inputLimits[2].min, this->inputLimits[2].max);
+        V4 = std::clamp(V4, this->inputLimits[3].min, this->inputLimits[3].max);
+        V5 = std::clamp(V5, this->inputLimits[4].min, this->inputLimits[4].max);
+        V6 = std::clamp(V6, this->inputLimits[5].min, this->inputLimits[5].max);
 
         // tables are the only 6-D curves, for now at least
         Real64 Val = BtwxtTableInterpolation(state, V1, V2, V3, V4, V5, V6);
@@ -2713,7 +2711,7 @@ namespace Curve {
 
     double BtwxtManager::getGridValue(int gridIndex, int outputIndex, const std::vector<double> &target)
     {
-        return grids[gridIndex](target)[outputIndex];
+        return grids[gridIndex](target, outputIndex);
     }
 
     double BtwxtManager::normalizeGridValues(int gridIndex, int outputIndex, const std::vector<double> &target, const double scalar)
@@ -3317,6 +3315,86 @@ namespace Curve {
         Var5Max = thisCurve->inputLimits[4].max;
         Var6Min = thisCurve->inputLimits[5].min;
         Var6Max = thisCurve->inputLimits[5].max;
+    }
+
+    CurveOutputRange
+    GetCurveOutputRange(EnergyPlusData &state, int const CurveIndex, int const numPoints, std::vector<std::pair<Real64, Real64>> const &bounds)
+    {
+        Curve const *thisCurve = state.dataCurveManager->curves(CurveIndex);
+        int const numDims = thisCurve->numDims;
+        if (numDims < 1 || numDims > static_cast<int>(thisCurve->inputLimits.size())) {
+            ShowFatalError(
+                state,
+                std::format("GetCurveOutputRange: {} \"{}\" has {} independent variables, the output range can only be sampled for 1 to {}.",
+                            objectNames[static_cast<int>(thisCurve->curveType)],
+                            thisCurve->Name,
+                            numDims,
+                            thisCurve->inputLimits.size()));
+        }
+
+        std::array<Real64, 6> xMin{};
+        std::array<Real64, 6> xMax{};
+        for (int d = 0; d < numDims; ++d) {
+            xMin[d] = thisCurve->inputLimits[d].min;
+            xMax[d] = thisCurve->inputLimits[d].max;
+            if (d < static_cast<int>(bounds.size())) {
+                xMin[d] = std::max(xMin[d], bounds[d].first);
+                xMax[d] = std::min(xMax[d], bounds[d].second);
+            }
+            xMax[d] = std::max(xMin[d], xMax[d]);
+        }
+
+        int const numIntervals = std::max(1, numPoints - 1);
+        std::array<int, 6> pointIndex{};
+        std::array<Real64, 6> x{};
+        CurveOutputRange range;
+        bool firstPoint = true;
+        while (true) {
+            for (int d = 0; d < numDims; ++d) {
+                x[d] = xMin[d] + (xMax[d] - xMin[d]) * pointIndex[d] / numIntervals;
+            }
+            Real64 output = 0.0;
+            switch (numDims) {
+            case 1: {
+                output = CurveValue(state, CurveIndex, x[0]);
+            } break;
+            case 2: {
+                output = CurveValue(state, CurveIndex, x[0], x[1]);
+            } break;
+            case 3: {
+                output = CurveValue(state, CurveIndex, x[0], x[1], x[2]);
+            } break;
+            case 4: {
+                output = CurveValue(state, CurveIndex, x[0], x[1], x[2], x[3]);
+            } break;
+            case 5: {
+                output = CurveValue(state, CurveIndex, x[0], x[1], x[2], x[3], x[4]);
+            } break;
+            default: {
+                output = CurveValue(state, CurveIndex, x[0], x[1], x[2], x[3], x[4], x[5]);
+            } break;
+            }
+            if (firstPoint || output < range.minOutput) {
+                range.minOutput = output;
+                range.inputsAtMinOutput = x;
+            }
+            if (firstPoint || output > range.maxOutput) {
+                range.maxOutput = output;
+                range.inputsAtMaxOutput = x;
+            }
+            firstPoint = false;
+
+            // Move to the next grid point, the first independent variable changes fastest
+            int d = 0;
+            while (d < numDims && ++pointIndex[d] > numIntervals) {
+                pointIndex[d] = 0;
+                ++d;
+            }
+            if (d == numDims) {
+                break;
+            }
+        }
+        return range;
     }
 
     void SetCurveOutputMinValue(EnergyPlusData &state,

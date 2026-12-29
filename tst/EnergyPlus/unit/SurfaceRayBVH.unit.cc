@@ -116,7 +116,7 @@ TEST_F(EnergyPlusFixture, SurfaceRayBVH_MatchesTestingEverySurface)
         Vector const c(pos(gen), pos(gen), pos(gen));
         Vector a(unit(gen), unit(gen), unit(gen));
         a.normalize();
-        Vector b = cross(a, Vector(unit(gen), unit(gen), unit(gen)));
+        Vector b = a.cross(Vector(unit(gen), unit(gen), unit(gen)));
         b.normalize();
         auto &surface = surfaces(i);
         switch (i % 5) {
@@ -142,7 +142,7 @@ TEST_F(EnergyPlusFixture, SurfaceRayBVH_MatchesTestingEverySurface)
             break;
         default: // Warped quadrilateral
             surface.Vertex.dimension(4);
-            surface.Vertex = {c, c + 4.0 * a, c + 4.1 * a + 3.0 * b + 0.05 * cross(a, b), c + 3.0 * b};
+            surface.Vertex = {c, c + 4.0 * a, c + 4.1 * a + 3.0 * b + 0.05 * a.cross(b), c + 3.0 * b};
             surface.Shape = SurfaceShape::Quadrilateral;
         }
         surface.set_computed_geometry();

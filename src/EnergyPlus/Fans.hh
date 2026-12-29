@@ -84,6 +84,16 @@ namespace Fans {
 
     static constexpr std::array<std::string_view, (int)AvailManagerMode::Num> availManagerModeNamesUC = {"COUPLED", "DECOUPLED"};
 
+    enum class HeatLossDest
+    {
+        Invalid = -1,
+        Zone,
+        Outside,
+        Num
+    };
+
+    static constexpr std::array<std::string_view, (int)HeatLossDest::Num> heatLossDestNamesUC = {"ZONE", "OUTSIDE"};
+
     struct FanBase
     {
         FanBase()
@@ -101,7 +111,7 @@ namespace Fans {
                               ObjexxFCL::Optional<Real64 const> pressureRise = _,     // Pressure difference to use for DeltaPress
                               ObjexxFCL::Optional<Real64 const> flowFraction = _,     // Flow fraction in operating mode 1
                               ObjexxFCL::Optional<Real64 const> massFlowRate1 = _,    // Mass flow rate in operating mode 1 [kg/s]
-                              ObjexxFCL::Optional<Real64 const> runTimeFraction1 = _, // Run time fraction in operating mode 1
+                              ObjexxFCL::Optional<Real64 const> runTimeFraction1 = _, // Mode 1 runtime, or fan on-time when using average airflow
                               ObjexxFCL::Optional<Real64 const> massFlowRate2 = _,    // Mass flow rate in operating mode 2 [kg/s]
                               ObjexxFCL::Optional<Real64 const> runTimeFraction2 = _, // Run time fraction in operating mode 2
                               ObjexxFCL::Optional<Real64 const> pressureRise2 = _     // Pressure difference to use for operating mode 2
@@ -154,7 +164,8 @@ namespace Fans {
         Real64 totalEnergy = 0.0; // Fan energy in [J]
                                   //    Real64 fanRuntimeFraction; // Fraction of the timestep that the fan operates
 
-        Real64 powerLossToAir = 0.0; // fan heat gain into process air [W]
+        Real64 powerLossToAir = 0.0;  // fan heat gain into process air [W]
+        Real64 powerLossToZone = 0.0; // fan heat gain into zone [W]
 
         Real64 inletAirMassFlowRate = 0.0; // MassFlow through the Fan being Simulated [kg/Sec]
         Real64 outletAirMassFlowRate = 0.0;
@@ -192,6 +203,8 @@ namespace Fans {
         Real64 EMSTotalEffValue = 0.0;            // EMS value for total efficiency of the Fan, fraction on 0..1
 
         std::string sizingPrefix;
+        HeatLossDest heatLossDest = HeatLossDest::Invalid; // enum for where motor loss go
+        int zoneNum = 0;                                   // zone index for motor heat losses as internal gains
     };
 
     enum class VFDEffType
@@ -279,7 +292,6 @@ namespace Fans {
         int motorMaxEffCurveNum = 0;                 // Motor maximum efficiency curve index
         int plMotorEffCurveNum = 0;                  // Motor part-load efficiency curve index
         int vfdEffCurveNum = 0;                      // VFD efficiency curve index
-        Real64 deltaPressTot = 0.0;                  // Total pressure rise across fan [N/m2]
         Real64 airPower = 0.0;                       // Air power for fan being Simulated [W]
         Real64 fanSpeed = 0.0;                       // Fan shaft rotational speed [rpm]
         Real64 fanTorque = 0.0;                      // Fan shaft torque [N-m]
@@ -305,13 +317,11 @@ namespace Fans {
     struct NightVentPerfData
     {
         // Members
-        std::string FanName;             // Name of the fan that will use this data
-        Real64 FanEff = 0.0;             // Fan total efficiency; motor and mechanical
-        Real64 DeltaPress = 0.0;         // Delta Pressure Across the Fan [N/m2]
-        Real64 MaxAirFlowRate = 0.0;     // Max Specified Volume Flow Rate of Fan [m3/s]
-        Real64 MaxAirMassFlowRate = 0.0; // Max flow rate of fan in kg/sec
-        Real64 MotEff = 0.0;             // Fan motor efficiency
-        Real64 MotInAirFrac = 0.0;       // Fraction of motor heat entering air stream
+        std::string FanName;       // Name of the fan that will use this data
+        Real64 FanEff = 0.0;       // Fan total efficiency; motor and mechanical
+        Real64 DeltaPress = 0.0;   // Delta Pressure Across the Fan [N/m2]
+        Real64 MotEff = 0.0;       // Fan motor efficiency
+        Real64 MotInAirFrac = 0.0; // Fraction of motor heat entering air stream
     };
 
     void GetFanInput(EnergyPlusData &state);
@@ -337,14 +347,6 @@ namespace Fans {
 
     static constexpr std::array<std::string_view, (int)PowerSizing::Num> powerSizingNamesUC = {
         "POWERPERFLOW", "POWERPERFLOWPERPRESSURE", "TOTALEFFICIENCYANDPRESSURE"};
-
-    enum class HeatLossDest
-    {
-        Invalid = -1,
-        Zone,
-        Outside,
-        Num
-    };
 
     enum class SpeedControl : int
     {
@@ -414,6 +416,8 @@ namespace Fans {
                             ObjexxFCL::Optional<Real64 const> pressureRise2 // Pressure difference to use for operating mode 2
         );
 
+        void setRuntimeFractionFromParent(EnergyPlusData const &state, Real64 fraction);
+
         void update(EnergyPlusData &state) override;
 
         void report(EnergyPlusData &state) override;
@@ -426,10 +430,11 @@ namespace Fans {
         Real64 elecPowerPerFlowRate = 0.0;                    // scaling factor for PowerPerFlow method
         Real64 elecPowerPerFlowRatePerPressure = 0.0;         // scaling factor for PowerPerFlowPerPressure
         Real64 nightVentPressureDelta = 0.0;                  // fan pressure rise during night ventilation mode
-        Real64 nightVentFlowFraction = 0.0;                   // fan's flow fraction during night ventilation mode, not used
-        int zoneNum = 0;                                      // zone index for motor heat losses as internal gains
+        Real64 nightVentTotalEff = 0.0;                       // fan total efficiency during night ventilation mode, 0.0 means not specified
+        Real64 nightVentMotorEff = 0.0;                       // fan motor efficiency during night ventilation mode, 0.0 means not specified
+        Real64 nightVentMotorInAirFrac = 0.0;                 // motor in air stream fraction during night ventilation mode
+        bool nightVentMotorInAirFracSpecified = false;        // true if a night ventilation motor in air stream fraction was input
         Real64 zoneRadFract = 0.0;                            // thermal radiation split for motor losses
-        HeatLossDest heatLossDest = HeatLossDest::Invalid;    // enum for where motor loss go
         Real64 qdotConvZone = 0.0;                            // fan power lost to surrounding zone by convection to air (W)
         Real64 qdotRadZone = 0.0;                             // fan power lost to surrounding zone by radiation to zone surfaces(W)
         std::vector<Real64> powerFracAtSpeed;                 // array of power fractions for speed levels
@@ -437,6 +442,7 @@ namespace Fans {
         // calculation variables
         std::vector<Real64> totalEffAtSpeed;
         std::vector<Real64> runtimeFracAtSpeed;
+        Real64 runtimeFrac = 0.0;
 
         Real64 designPointFEI = 0.0; // Fan Energy Index for the fan at the design operating point
 
@@ -448,7 +454,6 @@ struct FansData : BaseGlobalStruct
 {
     int NumNightVentPerf = 0;    // number of FAN:NIGHT VENT PERFORMANCE objects found in the input
     bool GetFanInputFlag = true; // Flag set to make sure you get input once
-    bool MyOneTimeFlag = true;
     bool ZoneEquipmentListChecked = false;
 
     Array1D<Fans::NightVentPerfData> NightVentPerf;

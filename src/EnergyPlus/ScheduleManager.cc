@@ -740,7 +740,7 @@ namespace Sched {
             if (rowCnt != rowLimitCount) {
                 if (rowCnt < rowLimitCount) {
                     ShowSevereError(state, std::format("{}: {}=\"{}\" {} data values read.", routineName, CurrentModuleObject, Alphas(1), rowCnt));
-                } else if (rowCnt > rowLimitCount) {
+                } else {
                     ShowSevereError(state, std::format("{}: {}=\"{}\" too many data values read.", routineName, CurrentModuleObject, Alphas(1)));
                 }
                 ShowContinueError(
@@ -956,8 +956,9 @@ namespace Sched {
             }
 
             ProcessIntervalFields(state,
-                                  Alphas({4, _}),
+                                  Alphas,
                                   Numbers,
+                                  4, // index in Alphas of the first "until" field
                                   NumFields,
                                   NumNumbers,
                                   minuteVals,
@@ -1566,7 +1567,7 @@ namespace Sched {
                 dayScheds[(int)Sched::DayType::CustomDay1] = customDay1Schedule;
                 dayScheds[(int)Sched::DayType::CustomDay2] = customDay2Schedule;
 
-                for (Sched::WeekRuleSchedule *weekRuleSched : sortedWeekRuleSchedules) {
+                for (Sched::WeekRuleSchedule const *weekRuleSched : sortedWeekRuleSchedules) {
                     if (weekRuleSched != nullptr) {
 
                         if (weekRuleSched->applySunday) {
@@ -1838,8 +1839,9 @@ namespace Sched {
                         NumFields = NumNumbers;
                         ErrorHere = false;
                         ProcessIntervalFields(state,
-                                              Alphas({UntilFld, _}),
+                                              Alphas,
                                               Numbers,
+                                              UntilFld, // index in Alphas of the first "until" field
                                               NumFields,
                                               NumNumbers,
                                               minuteVals,
@@ -2982,6 +2984,25 @@ namespace Sched {
         return (sched == nullptr) ? -1 : sched->Num;
     }
 
+    int GetExternalInterfaceDayScheduleNum(EnergyPlusData &state, std::string const &name)
+    {
+        auto const &scheduleMap = state.dataSched->scheduleMap;
+        auto found = scheduleMap.find(name);
+        // variables.cfg can also refer to an external schedule by its generated day name.
+        constexpr std::string_view dayNameSuffix = "_XI_DY_";
+        if (found == scheduleMap.end() && name.ends_with(dayNameSuffix)) {
+            found = scheduleMap.find(name.substr(0, name.size() - dayNameSuffix.size()));
+        }
+        if (found == scheduleMap.end() || state.dataSched->schedules[found->second]->type != SchedType::External) {
+            return SchedNum_Invalid;
+        }
+
+        // GetSchedule marks the accepted schedule as used.
+        auto *externalSched = static_cast<ScheduleDetailed *>(GetSchedule(state, found->first));
+        // Every date and day type of an external schedule shares one writable day schedule.
+        return externalSched->weekScheds[1]->dayScheds[(int)DayType::Sunday]->Num;
+    }
+
     Sched::WeekSchedule *GetWeekSchedule(EnergyPlusData &state, std::string const &name)
     {
         auto const &s_sched = state.dataSched;
@@ -3107,8 +3128,8 @@ namespace Sched {
     } // ScheduleDetailed::getDayVals()
 
     void ExternalInterfaceSetSchedule(EnergyPlusData &state,
-                                      int schedNum,
-                                      Real64 value // The new value for the schedule
+                                      int daySchedNum, // Day schedule index, not a schedule index
+                                      Real64 value     // The new value for the schedule
     )
     {
         // FUNCTION INFORMATION:
@@ -3116,15 +3137,16 @@ namespace Sched {
         //       DATE WRITTEN   February 2010
 
         // PURPOSE OF THIS SUBROUTINE:
-        // This subroutine sets all values of the schedule referenced by 'ScheduleIndex'
-        // to the value specified by 'Value'. The subroutine is used by the ExternalInterface to
+        // This subroutine sets all values of the day schedule referenced by 'daySchedNum'
+        // to the value specified by 'value'. The subroutine is used by the ExternalInterface to
         // write real-time data into a schedule so that EnergyPlus modules can use
         // real-time data by referencing a schedule. This allows overwriting setpoint
         // for supervisory controls or internal gains obtained from real-time occupancy
-        // measurements.
+        // measurements. Use GetExternalInterfaceDayScheduleNum to find 'daySchedNum'.
         auto const &s_glob = state.dataGlobal;
         auto const &s_sched = state.dataSched;
-        auto *daySched = s_sched->daySchedules[schedNum];
+        assert(daySchedNum > SchedNum_AlwaysOff && daySchedNum < (int)s_sched->daySchedules.size());
+        auto *daySched = s_sched->daySchedules[daySchedNum];
 
         for (int hr = 0; hr < Constant::iHoursInDay; ++hr) {
             for (int ts = 0; ts < s_glob->TimeStepsInHour; ++ts) {
@@ -3134,8 +3156,9 @@ namespace Sched {
     } // ExternalInterfaceSetSchedule()
 
     void ProcessIntervalFields(EnergyPlusData &state,
-                               Array1S_string const Untils,
-                               Array1S<Real64> const Numbers,
+                               Array1D_string const &Alphas,
+                               Array1D<Real64> const &Numbers,
+                               int const firstUntilAlphaIndex, // index in Alphas of the first "until" field
                                int const NumUntils,
                                int const NumNumbers,
                                std::array<Real64, Constant::iMinutesInDay> &minuteVals,
@@ -3187,7 +3210,7 @@ namespace Sched {
         }
 
         for (int Count = 1; Count <= NumUntils; ++Count) {
-            std::string const &until = Untils(Count);
+            std::string const &until = Alphas(firstUntilAlphaIndex + Count - 1);
             std::string::size_type Pos = index(until, "UNTIL");
             if (Pos == 0) {
                 if (until[5] == ':') {
@@ -3212,8 +3235,7 @@ namespace Sched {
                 continue;
             }
             if (HHField == Constant::iHoursInDay && MMField > 0 && MMField < Constant::iMinutesInHour) {
-                ShowWarningError(state,
-                                 std::format("ProcessScheduleInput: ProcessIntervalFields, Invalid \"Until\" field encountered={}", Untils(Count)));
+                ShowWarningError(state, std::format("ProcessScheduleInput: ProcessIntervalFields, Invalid \"Until\" field encountered={}", until));
                 ShowContinueError(state, std::format("Occurred in Day Schedule={}", DayScheduleName));
                 ShowContinueError(state, "Terminating the field at 24:00");
                 MMField = 0;

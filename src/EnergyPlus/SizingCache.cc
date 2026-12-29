@@ -90,7 +90,7 @@ namespace {
 
     using json = nlohmann::json;
 
-    constexpr std::string_view formatVersion = "EnergyPlus zone sizing 1\n"; // Change when the file contents change
+    constexpr std::string_view formatVersion = "EnergyPlus zone sizing 2\n"; // Change when the file contents change
     constexpr std::uintmax_t maxFolderBytes = 500u * 1024u * 1024u;          // Oldest files are deleted above this size
     constexpr std::size_t uuidLength = 38;                                   // Including the braces
 
@@ -302,8 +302,7 @@ namespace {
                 z.DOASSupMassFlow, z.DOASSupTemp, z.DOASSupHumRat, z.DOASTotCoolLoad, z.DOASHeatLoadSeq, z.DOASCoolLoadSeq);
         archive(z.DOASHeatAddSeq, z.DOASLatAddSeq, z.DOASSupMassFlowSeq, z.DOASSupTempSeq, z.DOASSupHumRatSeq, z.DOASTotCoolLoadSeq,
                 z.HeatLoadNoDOAS, z.CoolLoadNoDOAS, z.DesHeatLoadNoDOAS, z.DesCoolLoadNoDOAS, z.HeatLatentLoad, z.CoolLatentLoad,
-                z.HeatLatentLoadNoDOAS, z.CoolLatentLoadNoDOAS, z.ZoneHeatLatentMassFlow, z.ZoneCoolLatentMassFlow, z.ZoneHeatLatentVolFlow,
-                z.ZoneCoolLatentVolFlow, z.DesLatentHeatLoad, z.DesLatentCoolLoad, z.DesLatentHeatLoadNoDOAS, z.DesLatentCoolLoadNoDOAS,
+                z.HeatLatentLoadNoDOAS, z.CoolLatentLoadNoDOAS, z.ZoneHeatLatentMassFlow, z.ZoneCoolLatentMassFlow, z.DesLatentHeatLoad, z.DesLatentCoolLoad, z.DesLatentHeatLoadNoDOAS, z.DesLatentCoolLoadNoDOAS,
                 z.DesLatentHeatMassFlow, z.DesLatentCoolMassFlow, z.DesLatentHeatVolFlow, z.DesLatentCoolVolFlow, z.ZoneTempAtLatentCoolPeak,
                 z.OutTempAtLatentCoolPeak, z.ZoneHumRatAtLatentCoolPeak, z.OutHumRatAtLatentCoolPeak, z.ZoneTempAtLatentHeatPeak,
                 z.OutTempAtLatentHeatPeak, z.ZoneHumRatAtLatentHeatPeak, z.OutHumRatAtLatentHeatPeak, z.DesLatentHeatCoilInTemp,
@@ -311,10 +310,8 @@ namespace {
                 z.TimeStepNumAtLatentCoolMax);
         archive(z.TimeStepNumAtLatentHeatNoDOASMax, z.TimeStepNumAtLatentCoolNoDOASMax, z.LatentHeatDDNum, z.LatentCoolDDNum,
                 z.LatentHeatNoDOASDDNum, z.LatentCoolNoDOASDDNum, z.cLatentHeatDDDate, z.cLatentCoolDDDate, z.TimeStepNumAtHeatNoDOASMax,
-                z.TimeStepNumAtCoolNoDOASMax, z.HeatNoDOASDDNum, z.CoolNoDOASDDNum, z.cHeatNoDOASDDDate, z.cCoolNoDOASDDDate,
-                z.HeatLoadNoDOASSeq, z.CoolLoadNoDOASSeq, z.LatentHeatLoadSeq, z.LatentCoolLoadSeq, z.HeatLatentLoadNoDOASSeq,
-                z.CoolLatentLoadNoDOASSeq, z.LatentCoolFlowSeq, z.LatentHeatFlowSeq, z.zoneLatentSizing, z.zoneRHDehumidifySetPoint,
-                z.zoneRHHumidifySetPoint, z.LatentCoolDesHumRat, z.CoolDesHumRatDiff, z.LatentHeatDesHumRat, z.HeatDesHumRatDiff,
+                z.TimeStepNumAtCoolNoDOASMax, z.HeatNoDOASDDNum, z.CoolNoDOASDDNum, z.HeatLoadNoDOASSeq, z.CoolLoadNoDOASSeq, z.LatentHeatLoadSeq, z.LatentCoolLoadSeq, z.HeatLatentLoadNoDOASSeq,
+                z.CoolLatentLoadNoDOASSeq, z.LatentCoolFlowSeq, z.LatentHeatFlowSeq, z.zoneLatentSizing, z.LatentCoolDesHumRat, z.CoolDesHumRatDiff, z.LatentHeatDesHumRat, z.HeatDesHumRatDiff,
                 z.ZnLatCoolDgnSAMethod, z.ZnLatHeatDgnSAMethod, z.ZoneRetTempAtLatentCoolPeak, z.ZoneRetTempAtLatentHeatPeak, z.CoolNoDOASDesDay,
                 z.HeatNoDOASDesDay, z.LatCoolDesDay, z.LatHeatDesDay, z.LatCoolNoDOASDesDay, z.LatHeatNoDOASDesDay, z.zoneSizingMethod);
         archive(z.CoolSizingType, z.HeatSizingType, z.CoolPeakDateHrMin, z.HeatPeakDateHrMin, z.LatCoolPeakDateHrMin, z.LatHeatPeakDateHrMin,

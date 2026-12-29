@@ -52,7 +52,9 @@
 #include <cmath>
 #include <format>
 #include <iomanip>
+#include <limits>
 #include <map>
+#include <numeric>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -60,10 +62,8 @@
 
 // ObjexxFCL Headers
 #include <ObjexxFCL/Array.functions.hh>
-#include <ObjexxFCL/ArrayS.functions.hh>
 #include <ObjexxFCL/Fmath.hh>
 #include <ObjexxFCL/member.functions.hh>
-#include <ObjexxFCL/numeric.hh>
 #include <ObjexxFCL/string.functions.hh>
 #include <ObjexxFCL/time.hh>
 
@@ -113,6 +113,7 @@
 #include <EnergyPlus/HybridModel.hh>
 #include <EnergyPlus/InputProcessing/InputProcessor.hh>
 #include <EnergyPlus/InternalHeatGains.hh>
+#include <EnergyPlus/LiquidCooledITEPlantComponents.hh>
 #include <EnergyPlus/LowTempRadiantSystem.hh>
 #include <EnergyPlus/MixedAir.hh>
 #include <EnergyPlus/OutputProcessor.hh>
@@ -718,7 +719,7 @@ void InitializeTabularMonthly(EnergyPlusData &state)
 
     for (auto &e : ort->MonthlyColumns) {
         e.varName.clear();
-        e.varNum = 0;
+        e.varNum = -1;
         e.typeOfVar = OutputProcessor::VariableType::Invalid;
         e.avgSum = OutputProcessor::StoreType::Average;
         e.stepType = OutputProcessor::TimeStepType::Zone;
@@ -877,11 +878,11 @@ void InitializeTabularMonthly(EnergyPlusData &state)
                         ort->MonthlyColumns(mColumn).duration = 0.0;
                     } break;
                     case AggType::Maximum: {
-                        ort->MonthlyColumns(mColumn).reslt = -HUGE_(state.dataOutRptTab->BigNum);
+                        ort->MonthlyColumns(mColumn).reslt = std::numeric_limits<Real64>::lowest();
                         ort->MonthlyColumns(mColumn).timeStamp = 0;
                     } break;
                     case AggType::Minimum: {
-                        ort->MonthlyColumns(mColumn).reslt = HUGE_(state.dataOutRptTab->BigNum);
+                        ort->MonthlyColumns(mColumn).reslt = std::numeric_limits<Real64>::max();
                         ort->MonthlyColumns(mColumn).timeStamp = 0;
                     } break;
                     case AggType::ValueWhenMaxMin: {
@@ -910,11 +911,11 @@ void InitializeTabularMonthly(EnergyPlusData &state)
                         ort->MonthlyColumns(mColumn).duration = 0.0;
                     } break;
                     case AggType::MaximumDuringHoursShown: {
-                        ort->MonthlyColumns(mColumn).reslt = -HUGE_(state.dataOutRptTab->BigNum);
+                        ort->MonthlyColumns(mColumn).reslt = std::numeric_limits<Real64>::lowest();
                         ort->MonthlyColumns(mColumn).timeStamp = 0;
                     } break;
                     case AggType::MinimumDuringHoursShown: {
-                        ort->MonthlyColumns(mColumn).reslt = HUGE_(state.dataOutRptTab->BigNum);
+                        ort->MonthlyColumns(mColumn).reslt = std::numeric_limits<Real64>::max();
                         ort->MonthlyColumns(mColumn).timeStamp = 0;
                     } break;
                     default:
@@ -932,7 +933,7 @@ void InitializeTabularMonthly(EnergyPlusData &state)
                             std::format("..i.e., Variable name={}:{} not valid for this simulation.", UniqueKeyNames(kUniqueKey), curVariMeter));
                     }
                     ort->MonthlyColumns(mColumn).varName = curVariMeter;
-                    ort->MonthlyColumns(mColumn).varNum = 0;
+                    ort->MonthlyColumns(mColumn).varNum = -1;
                     ort->MonthlyColumns(mColumn).typeOfVar = OutputProcessor::VariableType::Invalid;
                     ort->MonthlyColumns(mColumn).avgSum = OutputProcessor::StoreType::Average;
                     ort->MonthlyColumns(mColumn).stepType = OutputProcessor::TimeStepType::Zone;
@@ -971,7 +972,7 @@ bool isInvalidAggregationOrder(EnergyPlusData &state)
             // test if the aggregation types are in the correct order
             for (int kColumn = 1; kColumn <= ort->MonthlyTables(curTable).numColumns; ++kColumn) {
                 int curCol = kColumn + ort->MonthlyTables(curTable).firstColumn - 1;
-                if (ort->MonthlyColumns(curCol).varNum == 0) {
+                if (ort->MonthlyColumns(curCol).varNum == -1) {
                     break; // if no variable was ever found than stop checking
                 }
                 AggType curAggType = ort->MonthlyColumns(curCol).aggType;
@@ -1046,13 +1047,12 @@ void GetInputTabularTimeBins(EnergyPlusData &state)
     // na
 
     // SUBROUTINE LOCAL VARIABLE DECLARATIONS:
-    int NumParams = 0;            // Number of elements combined
-    int NumAlphas = 0;            // Number of elements in the alpha array
-    int NumNums = 0;              // Number of elements in the numeric array
-    Array1D_string AlphArray;     // character string data
-    Array1D<Real64> NumArray;     // numeric data
-    int IOStat = -1;              // IO Status when calling get input subroutine
-    Real64 constexpr bigVal(0.0); // used with HUGE: Value doesn't matter, only type: Initialize so compiler doesn't warn about use uninitialized
+    int NumParams = 0;        // Number of elements combined
+    int NumAlphas = 0;        // Number of elements in the alpha array
+    int NumNums = 0;          // Number of elements in the numeric array
+    Array1D_string AlphArray; // character string data
+    Array1D<Real64> NumArray; // numeric data
+    int IOStat = -1;          // IO Status when calling get input subroutine
 
     Array1D_int objVarIDs;
     Array1D_string objNames;
@@ -1222,8 +1222,8 @@ void GetInputTabularTimeBins(EnergyPlusData &state)
 
     // initialize statistics counters
     for (auto &e : ort->BinStatistics) {
-        e.minimum = HUGE_(bigVal);
-        e.maximum = -HUGE_(bigVal);
+        e.minimum = std::numeric_limits<Real64>::max();
+        e.maximum = std::numeric_limits<Real64>::lowest();
         e.n = 0;
         e.sum = 0.0;
         e.sum2 = 0.0;
@@ -1848,7 +1848,7 @@ void GetInputOutputTableSummaryReports(EnergyPlusData &state)
         // if no ElectricityPurchased:Facility meter is defined then no electric load center
         // was created by the user and no power generation will occur in the plant. The amount
         // purchased would be the total end use.
-        if (ort->meterNumElecPurchased == 0) {
+        if (ort->meterNumElecPurchased == -1) {
             ort->meterNumElecPurchased = GetMeterIndex(state, "ELECTRICITY:FACILITY");
         }
 
@@ -4582,6 +4582,15 @@ void GatherHeatGainReport(EnergyPlusData &state, OutputProcessor::TimeStepType t
                 state.dataDefineEquipment->AirDistUnit(state.dataOutRptTab->iunitGHGR).CoolRate;
         }
     }
+    auto liquidITEGainRate = [&state](int zoneNum) {
+        if (state.dataHeatBal->ZoneITELiquidCooled.empty() && state.dataLiquidCooledITE->coldPlates.empty()) {
+            return 0.0;
+        }
+        // The rack releases direct heat. The plate releases unmet rack and supplemental loads at its own location.
+        static constexpr std::array gainTypes = {IntGainType::ElectricEquipmentITELiquidCooled, IntGainType::CoilCoolingITEColdPlate};
+        return InternalHeatGains::SumInternalConvectionGainsByTypes(state, zoneNum, gainTypes);
+    };
+
     // the fraction of the zone time step used by the system timestep
     state.dataOutRptTab->timeStepRatio = state.dataHVACGlobal->TimeStepSys / state.dataGlobal->TimeStepZone;
     for (state.dataOutRptTab->iZoneGHGR = 1; state.dataOutRptTab->iZoneGHGR <= state.dataGlobal->NumOfZones; ++state.dataOutRptTab->iZoneGHGR) {
@@ -4629,18 +4638,11 @@ void GatherHeatGainReport(EnergyPlusData &state, OutputProcessor::TimeStepType t
         }
         // Equipment Sensible Heat Addition
         // Equipment Sensible Heat Removal
-        // the following variables are already gains so they do not need to be converted by multiplying by time.
-        state.dataOutRptTab->eqpSensGHGR = (state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).ElecRadGain +
-                                            state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).GasRadGain +
-                                            state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).HWRadGain +
-                                            state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).SteamRadGain +
-                                            state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).OtherRadGain +
-                                            state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).ElecConGain +
-                                            state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).GasConGain +
-                                            state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).HWConGain +
-                                            state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).SteamConGain +
-                                            state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).OtherConGain) *
-                                           state.dataOutRptTab->timeStepRatio;
+        auto const &rpt = state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR);
+        Real64 const zoneStepEquipmentEnergy = rpt.ElecRadGain + rpt.GasRadGain + rpt.HWRadGain + rpt.SteamRadGain + rpt.OtherRadGain +
+                                               rpt.ElecConGain + rpt.GasConGain + rpt.HWConGain + rpt.SteamConGain + rpt.OtherConGain;
+        state.dataOutRptTab->eqpSensGHGR =
+            zoneStepEquipmentEnergy * state.dataOutRptTab->timeStepRatio + liquidITEGainRate(state.dataOutRptTab->iZoneGHGR) * TimeStepSysSec;
         if (state.dataOutRptTab->eqpSensGHGR > 0.0) {
             ZonePreDefRep(state.dataOutRptTab->iZoneGHGR).SHGSAnEquipAdd += state.dataOutRptTab->eqpSensGHGR * mult;
         } else {
@@ -4730,6 +4732,11 @@ void GatherHeatGainReport(EnergyPlusData &state, OutputProcessor::TimeStepType t
     //--------------------------------
     // ZONE PEAK COOLING AND HEATING
     //--------------------------------
+    auto equipmentSensibleGainRate = [&](int zoneNum) {
+        auto const &rpt = state.dataHeatBal->ZoneRpt(zoneNum);
+        return rpt.ElecRadGainRate + rpt.GasRadGainRate + rpt.HWRadGainRate + rpt.SteamRadGainRate + rpt.OtherRadGainRate + rpt.ElecConGainRate +
+               rpt.GasConGainRate + rpt.HWConGainRate + rpt.SteamConGainRate + rpt.OtherConGainRate + liquidITEGainRate(zoneNum);
+    };
     for (state.dataOutRptTab->iZoneGHGR = 1; state.dataOutRptTab->iZoneGHGR <= state.dataGlobal->NumOfZones; ++state.dataOutRptTab->iZoneGHGR) {
         Real64 const mult = Zone(state.dataOutRptTab->iZoneGHGR).Multiplier * Zone(state.dataOutRptTab->iZoneGHGR).ListMultiplier;
         // RR I can't get the Infiltration Heat Addition/Removal columns to add up.
@@ -4785,16 +4792,7 @@ void GatherHeatGainReport(EnergyPlusData &state, OutputProcessor::TimeStepType t
                 // Equipment Sensible Heat Addition
                 // Equipment Sensible Heat Removal
                 // non-HVAC ZnAirRpt variables DO NOT include zone multipliers
-                state.dataOutRptTab->eqpSensGHGR = state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).ElecRadGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).GasRadGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).HWRadGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).SteamRadGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).OtherRadGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).ElecConGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).GasConGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).HWConGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).SteamConGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).OtherConGainRate;
+                state.dataOutRptTab->eqpSensGHGR = equipmentSensibleGainRate(state.dataOutRptTab->iZoneGHGR);
                 if (state.dataOutRptTab->eqpSensGHGR > 0.0) {
                     ZonePreDefRep(state.dataOutRptTab->iZoneGHGR).SHGSHtEquipAdd = state.dataOutRptTab->eqpSensGHGR * mult;
                     ZonePreDefRep(state.dataOutRptTab->iZoneGHGR).SHGSHtEquipRem = 0.0;
@@ -4892,16 +4890,7 @@ void GatherHeatGainReport(EnergyPlusData &state, OutputProcessor::TimeStepType t
                     state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).LtsTotGainRate * mult;
                 // Equipment Sensible Heat Addition
                 // Equipment Sensible Heat Removal
-                state.dataOutRptTab->eqpSensGHGR = state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).ElecRadGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).GasRadGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).HWRadGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).SteamRadGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).OtherRadGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).ElecConGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).GasConGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).HWConGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).SteamConGainRate +
-                                                   state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).OtherConGainRate;
+                state.dataOutRptTab->eqpSensGHGR = equipmentSensibleGainRate(state.dataOutRptTab->iZoneGHGR);
                 if (state.dataOutRptTab->eqpSensGHGR > 0.0) {
                     ZonePreDefRep(state.dataOutRptTab->iZoneGHGR).SHGSClEquipAdd = state.dataOutRptTab->eqpSensGHGR * mult;
                     ZonePreDefRep(state.dataOutRptTab->iZoneGHGR).SHGSClEquipRem = 0.0;
@@ -5031,16 +5020,7 @@ void GatherHeatGainReport(EnergyPlusData &state, OutputProcessor::TimeStepType t
             state.dataHeatBal->BuildingPreDefRep.SHGSHtLiteAdd += state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).LtsTotGainRate * mult;
             // Equipment Sensible Heat Addition
             // Equipment Sensible Heat Removal
-            state.dataOutRptTab->eqpSensGHGR = state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).ElecRadGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).GasRadGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).HWRadGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).SteamRadGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).OtherRadGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).ElecConGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).GasConGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).HWConGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).SteamConGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).OtherConGainRate;
+            state.dataOutRptTab->eqpSensGHGR = equipmentSensibleGainRate(state.dataOutRptTab->iZoneGHGR);
             if (state.dataOutRptTab->eqpSensGHGR > 0.0) {
                 state.dataHeatBal->BuildingPreDefRep.SHGSHtEquipAdd += state.dataOutRptTab->eqpSensGHGR * mult;
             } else {
@@ -5137,16 +5117,7 @@ void GatherHeatGainReport(EnergyPlusData &state, OutputProcessor::TimeStepType t
             state.dataHeatBal->BuildingPreDefRep.SHGSClLiteAdd += state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).LtsTotGainRate * mult;
             // Equipment Sensible Heat Addition
             // Equipment Sensible Heat Removal
-            state.dataOutRptTab->eqpSensGHGR = state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).ElecRadGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).GasRadGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).HWRadGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).SteamRadGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).OtherRadGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).ElecConGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).GasConGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).HWConGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).SteamConGainRate +
-                                               state.dataHeatBal->ZoneRpt(state.dataOutRptTab->iZoneGHGR).OtherConGainRate;
+            state.dataOutRptTab->eqpSensGHGR = equipmentSensibleGainRate(state.dataOutRptTab->iZoneGHGR);
             if (state.dataOutRptTab->eqpSensGHGR > 0.0) {
                 state.dataHeatBal->BuildingPreDefRep.SHGSClEquipAdd += state.dataOutRptTab->eqpSensGHGR * mult;
             } else {
@@ -7840,7 +7811,7 @@ void WriteBEPSTable(EnergyPlusData &state)
     Real64 gtPowerHTGeothermal = ort->gatherPowerHTGeothermal;
     Real64 gtPowerConversion = ort->gatherPowerConversion;
     Real64 gtElecProduced = ort->gatherElecProduced;
-    Real64 gtElecPUrchased = ort->gatherElecPurchased;
+    Real64 gtElecPurchased = ort->gatherElecPurchased;
     Real64 gtElecSurplusSold = ort->gatherElecSurplusSold;
 
     Real64 gtWaterHeatRecovery = ort->gatherWaterHeatRecovery;
@@ -8035,7 +8006,7 @@ void WriteBEPSTable(EnergyPlusData &state)
             gtPowerHTGeothermal = ort->gatherPowerHTGeothermal;
             gtPowerConversion = ort->gatherPowerConversion;
             gtElecProduced = ort->gatherElecProduced;
-            gtElecPUrchased = ort->gatherElecPurchased;
+            gtElecPurchased = ort->gatherElecPurchased;
             gtElecSurplusSold = ort->gatherElecSurplusSold;
         } else { // Second or later style
             ort->gatherPowerFuelFireGen = gtPowerFuelFireGen;
@@ -8044,7 +8015,7 @@ void WriteBEPSTable(EnergyPlusData &state)
             ort->gatherPowerHTGeothermal = gtPowerHTGeothermal;
             ort->gatherPowerConversion = gtPowerConversion;
             ort->gatherElecProduced = gtElecProduced;
-            ort->gatherElecPurchased = gtElecPUrchased;
+            ort->gatherElecPurchased = gtElecPurchased;
             ort->gatherElecSurplusSold = gtElecSurplusSold;
         }
         // convert to GJ
@@ -8115,10 +8086,6 @@ void WriteBEPSTable(EnergyPlusData &state)
 
         tableBody = "";
 
-        // compute the net amount of electricity received from the utility which
-        // is the amount purchased less the amount sold to the utility. Note that
-        // previously these variables were converted into GJ so now we don't need
-        // to do any conversion
         // water is not included   gatherTotalsBEPS(7)    !water
         Real64 const totalSiteEnergyUse =
             (ort->gatherTotalsBEPS(1) + ort->gatherTotalsBEPS(2) + ort->gatherTotalsBEPS(3) + ort->gatherTotalsBEPS(4) + ort->gatherTotalsBEPS(5) +
@@ -8127,14 +8094,16 @@ void WriteBEPSTable(EnergyPlusData &state)
             largeConversionFactor; // electricity | natural gas | district cooling | district heating water | district heating steam | gasoline |
                                    // diesel | coal | Fuel Oil No1 | Fuel Oil No2 | propane | otherfuel1 | otherfuel2
 
-        Real64 const netElecPurchasedSold = ort->gatherElecPurchased - ort->gatherElecSurplusSold;
+        // Express net electricity in the site and source energy units (GJ, kWh, or kBtu).
+        // The divisor converts kWh to kBtu for InchPoundExceptElectricity and is 1 for all other unit styles.
+        Real64 const netElecPurchasedSold = (ort->gatherElecPurchased - ort->gatherElecSurplusSold) / ipElectricityConversionFactor;
 
         // water is not included   gatherTotalsBEPS(7)    !water
         Real64 const netSiteEnergyUse =
             netElecPurchasedSold + (ort->gatherTotalsBEPS(2) + ort->gatherTotalsBEPS(3) + ort->gatherTotalsBEPS(4) + ort->gatherTotalsBEPS(5) +
                                     ort->gatherTotalsBEPS(6) + ort->gatherTotalsBEPS(8) + ort->gatherTotalsBEPS(9) + ort->gatherTotalsBEPS(10) +
                                     ort->gatherTotalsBEPS(11) + ort->gatherTotalsBEPS(12) + ort->gatherTotalsBEPS(13) + ort->gatherTotalsBEPS(14)) /
-                                       largeConversionFactor; // electricity (already in GJ) | natural gas | district cooling |
+                                       largeConversionFactor; // electricity (already converted) | natural gas | district cooling |
                                                               // district heating water | district heating steam | gasoline | diesel | coal | Fuel Oil
                                                               // No1 | Fuel Oil No2 | propane | otherfuel1 | otherfuel2
 
@@ -9913,9 +9882,17 @@ void writeBEPSEndUseBySubCatOrSpaceType(EnergyPlusData &state,
             rowHeadTemp(i) = rowHeadTemp(i) + ":" + tableBody(1, i);
         }
 
-        // Erase the SubCategory (first column), using slicing
-        Array2D_string tableBodyTemp(tableBody({2, _, _}, {_, _, _}));
-        Array1D_string columnHeadTemp(columnHead({2, _, _}));
+        // Erase the SubCategory (first column)
+        Array2D_string tableBodyTemp(tableBody.u1() - 1, tableBody.u2());
+        for (int col = 2; col <= tableBody.u1(); ++col) {
+            for (int row = 1; row <= tableBody.u2(); ++row) {
+                tableBodyTemp(col - 1, row) = tableBody(col, row);
+            }
+        }
+        Array1D_string columnHeadTemp(columnHead.u() - 1);
+        for (int col = 2; col <= columnHead.u(); ++col) {
+            columnHeadTemp(col - 1) = columnHead(col);
+        }
         if (style.produceSQLite) {
             if (state.dataSQLiteProcedures->sqlite) {
                 state.dataSQLiteProcedures->sqlite->createSQLiteTabularDataRecords(
@@ -10740,9 +10717,17 @@ void WriteDemandEndUseSummary(EnergyPlusData &state)
             rowHeadTemp(i) = rowHeadTemp(i) + ":" + tableBody(1, i);
         }
 
-        // Erase the SubCategory (first column), using slicing
-        Array2D_string tableBodyTemp(tableBody({2, _, _}, {_, _, _}));
-        Array1D_string columnHeadTemp(columnHead({2, _, _}));
+        // Erase the SubCategory (first column)
+        Array2D_string tableBodyTemp(tableBody.u1() - 1, tableBody.u2());
+        for (int col = 2; col <= tableBody.u1(); ++col) {
+            for (int row = 1; row <= tableBody.u2(); ++row) {
+                tableBodyTemp(col - 1, row) = tableBody(col, row);
+            }
+        }
+        Array1D_string columnHeadTemp(columnHead.u() - 1);
+        for (int col = 2; col <= columnHead.u(); ++col) {
+            columnHeadTemp(col - 1) = columnHead(col);
+        }
 
         if (currentStyle.produceSQLite) {
             if (state.dataSQLiteProcedures->sqlite) {
@@ -10933,7 +10918,7 @@ void WriteCompCostTable(EnergyPlusData &state)
         }
 
         // holds interim value for construction component costs: reference bldg.
-        Real64 const RefBldgConstCost = sum(TableBodyData(1, {1, 3}));
+        Real64 const RefBldgConstCost = TableBodyData(1, 1) + TableBodyData(1, 2) + TableBodyData(1, 3);
 
         tableBody(1, 3) = RealToStr(currentStyle.formatReals, TableBodyData(1, 3), 2);
         TableBodyData(1, 4) = RefBldgConstCost * state.dataCostEstimateManager->RefrncBldg.DesignFeeFrac;
@@ -10946,7 +10931,10 @@ void WriteCompCostTable(EnergyPlusData &state)
         tableBody(1, 7) = RealToStr(currentStyle.formatReals, TableBodyData(1, 7), 2);
         TableBodyData(1, 8) = RefBldgConstCost * state.dataCostEstimateManager->RefrncBldg.CommissioningFrac;
         tableBody(1, 8) = RealToStr(currentStyle.formatReals, TableBodyData(1, 8), 2);
-        state.dataCostEstimateManager->RefrncBldg.GrandTotal = sum(TableBodyData(1, {1, 8}));
+        state.dataCostEstimateManager->RefrncBldg.GrandTotal = 0.0;
+        for (int col = 1; col <= 8; ++col) {
+            state.dataCostEstimateManager->RefrncBldg.GrandTotal += TableBodyData(1, col);
+        }
         TableBodyData(1, 9) = state.dataCostEstimateManager->RefrncBldg.GrandTotal;
         tableBody(1, 9) = RealToStr(currentStyle.formatReals, TableBodyData(1, 9), 2);
         if (ort->buildingConditionedFloorArea > 0.0) {
@@ -10968,7 +10956,7 @@ void WriteCompCostTable(EnergyPlusData &state)
         tableBody(2, 3) = RealToStr(currentStyle.formatReals, TableBodyData(2, 3), 2);
 
         // holds interim value for construction component costs: current bldg.
-        Real64 const CurntBldgConstCost = sum(TableBodyData(2, {1, 3}));
+        Real64 const CurntBldgConstCost = TableBodyData(2, 1) + TableBodyData(2, 2) + TableBodyData(2, 3);
 
         TableBodyData(2, 4) = CurntBldgConstCost * state.dataCostEstimateManager->CurntBldg.DesignFeeFrac;
         tableBody(2, 4) = RealToStr(currentStyle.formatReals, TableBodyData(2, 4), 2);
@@ -10982,7 +10970,10 @@ void WriteCompCostTable(EnergyPlusData &state)
         TableBodyData(2, 8) = CurntBldgConstCost * state.dataCostEstimateManager->CurntBldg.CommissioningFrac;
         tableBody(2, 8) = RealToStr(currentStyle.formatReals, TableBodyData(2, 8), 2);
 
-        state.dataCostEstimateManager->CurntBldg.GrandTotal = sum(TableBodyData(2, {1, 8}));
+        state.dataCostEstimateManager->CurntBldg.GrandTotal = 0.0;
+        for (int col = 1; col <= 8; ++col) {
+            state.dataCostEstimateManager->CurntBldg.GrandTotal += TableBodyData(2, col);
+        }
         TableBodyData(2, 9) = state.dataCostEstimateManager->CurntBldg.GrandTotal;
         tableBody(2, 9) = RealToStr(currentStyle.formatReals, TableBodyData(2, 9), 2);
         if (ort->buildingConditionedFloorArea > 0) {
@@ -10990,7 +10981,9 @@ void WriteCompCostTable(EnergyPlusData &state)
         }
         tableBody(2, 10) = RealToStr(currentStyle.formatReals, TableBodyData(2, 10), 2);
 
-        TableBodyData(3, {1, 10}) = TableBodyData(2, {1, 10}) - TableBodyData(1, {1, 10});
+        for (int col = 1; col <= 10; ++col) {
+            TableBodyData(3, col) = TableBodyData(2, col) - TableBodyData(1, col);
+        }
         tableBody(3, 1) = RealToStr(currentStyle.formatReals, TableBodyData(3, 1), 2);
         tableBody(3, 2) = RealToStr(currentStyle.formatReals, TableBodyData(3, 2), 2);
         tableBody(3, 3) = RealToStr(currentStyle.formatReals, TableBodyData(3, 3), 2);
@@ -11169,6 +11162,7 @@ void WriteVeriSumTable(EnergyPlusData &state)
     zoneGlassArea.allocate(state.dataGlobal->NumOfZones);
     // zoneGlassArea = 0.0;
 
+    auto const liquidITEPower = InternalHeatGains::liquidITEPlugPowerBySpace(state);
     for (const auto &currentStyle : ort->tabularReportPasses) {
 
         // show the headers of the report
@@ -11878,6 +11872,9 @@ void WriteVeriSumTable(EnergyPlusData &state)
                     totPlugProcess += state.dataHeatBal->ZoneITEq(iPlugProc).DesignTotalPower;
                 }
             }
+            for (int spaceNum : thisZone.spaceIndexes) {
+                totPlugProcess += liquidITEPower(spaceNum);
+            }
             if (thisZone.FloorArea > 0) {
                 tableBody(12, iZone) =
                     RealToStr(currentStyle.formatReals, totPlugProcess * state.dataOutRptTab->Wm2_unitConv / thisZone.FloorArea, 4);
@@ -12152,6 +12149,8 @@ void writeVeriSumSpaceTables(EnergyPlusData &state, const tabularReportStyle &st
         spaceTypeTotPlugProcess(state.dataHeatBal->space(spaceNum).spaceTypeNum) += itEquip;
     }
 
+    auto const liquidITEPower = InternalHeatGains::liquidITEPlugPowerBySpace(state);
+
     // reuse existing zone total variables
     for (int iTotal = 1; iTotal <= 4; ++iTotal) {
         state.dataOutRptTab->zstArea(iTotal) = 0.0;
@@ -12166,6 +12165,7 @@ void writeVeriSumSpaceTables(EnergyPlusData &state, const tabularReportStyle &st
         Real64 const mult = Real64(curZone.Multiplier) * Real64(curZone.ListMultiplier);
         for (int const spaceNum : curZone.spaceIndexes) {
             auto &curSpace = state.dataHeatBal->space(spaceNum);
+            spaceTotPlugProcess(spaceNum) += liquidITEPower(spaceNum);
             bool spaceIsCond = false;
             bool useSpaceFloorArea = false;
             ++spaceTableRowNum;
@@ -12226,6 +12226,7 @@ void writeVeriSumSpaceTables(EnergyPlusData &state, const tabularReportStyle &st
             } else {
                 // Add it to the 'Total'
                 spaceTypeTotArea(curSpace.spaceTypeNum) += curSpace.FloorArea * mult;
+                spaceTypeTotPlugProcess(curSpace.spaceTypeNum) += liquidITEPower(spaceNum) * mult;
                 state.dataOutRptTab->zstArea(state.dataOutRptTab->grandTotal) += mult * curSpace.FloorArea;
                 state.dataOutRptTab->zstLight(state.dataOutRptTab->grandTotal) += mult * spaceTotLighting(spaceNum);
                 state.dataOutRptTab->zstPeople(state.dataOutRptTab->grandTotal) += mult * spaceTotPeople(spaceNum);
@@ -12895,9 +12896,9 @@ void WriteResilienceBinsTable(EnergyPlusData &state,
                               const std::array<Real64, columnNum> DataHeatBalance::ZoneResilience::*memberPtr,
                               Real64 const unitConvMultiplier)
 {
-    std::array<Real64, columnNum> columnMax = {0.0};
-    std::array<Real64, columnNum> columnMin = {0.0};
-    std::array<Real64, columnNum> columnSum = {0.0};
+    std::array<Real64, columnNum> columnMax{};
+    std::array<Real64, columnNum> columnMin{};
+    std::array<Real64, columnNum> columnSum{};
     for (int j = 0; j < columnNum; j++) {
         columnMin[j] = (state.dataHeatBal->Resilience(1).*memberPtr)[j] * unitConvMultiplier;
     }
@@ -12938,9 +12939,9 @@ void WriteResilienceBinsTableNonPreDefUseZoneData(EnergyPlusData &state,
         WriteSubtitle(state, tableName);
     }
 
-    std::array<Real64, columnNum> columnMax = {0.0};
-    std::array<Real64, columnNum> columnMin = {0.0};
-    std::array<Real64, columnNum> columnSum = {0.0};
+    std::array<Real64, columnNum> columnMax{};
+    std::array<Real64, columnNum> columnMin{};
+    std::array<Real64, columnNum> columnSum{};
 
     for (int j = 0; j < columnNum; j++) {
         columnMin.at(j) = (state.dataHeatBal->Resilience(1).*memberPtr).at(j) * unitConvMultiplier;
@@ -16128,7 +16129,7 @@ void ComputeTableBodyUsingMovingAvg(EnergyPlusData &state,
         General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
         resultCells(LoadCompCol::Latent, LoadCompRow::People) = AvgData(timeOfMax);
         resCellsUsd(LoadCompCol::Latent, LoadCompRow::People) = true;
-        AvgData = peopleDelaySeq(_);
+        AvgData = peopleDelaySeq;
         General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
         resultCells(LoadCompCol::SensDelay, LoadCompRow::People) = AvgData(timeOfMax);
         resCellsUsd(LoadCompCol::SensDelay, LoadCompRow::People) = true;
@@ -16146,7 +16147,7 @@ void ComputeTableBodyUsingMovingAvg(EnergyPlusData &state,
         General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
         resultCells(LoadCompCol::SensRA, LoadCompRow::Lights) = AvgData(timeOfMax);
         resCellsUsd(LoadCompCol::SensRA, LoadCompRow::Lights) = true;
-        AvgData = lightDelaySeq(_);
+        AvgData = lightDelaySeq;
         General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
         resultCells(LoadCompCol::SensDelay, LoadCompRow::Lights) = AvgData(timeOfMax);
         resCellsUsd(LoadCompCol::SensDelay, LoadCompRow::Lights) = true;
@@ -16164,7 +16165,7 @@ void ComputeTableBodyUsingMovingAvg(EnergyPlusData &state,
         General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
         resultCells(LoadCompCol::Latent, LoadCompRow::Equip) = AvgData(timeOfMax);
         resCellsUsd(LoadCompCol::Latent, LoadCompRow::Equip) = true;
-        AvgData = equipDelaySeq(_);
+        AvgData = equipDelaySeq;
         General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
         resultCells(LoadCompCol::SensDelay, LoadCompRow::Equip) = AvgData(timeOfMax);
         resCellsUsd(LoadCompCol::SensDelay, LoadCompRow::Equip) = true;
@@ -16210,7 +16211,7 @@ void ComputeTableBodyUsingMovingAvg(EnergyPlusData &state,
         General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
         resultCells(LoadCompCol::SensInst, LoadCompRow::HvacLoss) = AvgData(timeOfMax);
         resCellsUsd(LoadCompCol::SensInst, LoadCompRow::HvacLoss) = true;
-        AvgData = hvacLossDelaySeq(_);
+        AvgData = hvacLossDelaySeq;
         General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
         resultCells(LoadCompCol::SensDelay, LoadCompRow::HvacLoss) = AvgData(timeOfMax);
         resCellsUsd(LoadCompCol::SensDelay, LoadCompRow::HvacLoss) = true;
@@ -16222,7 +16223,7 @@ void ComputeTableBodyUsingMovingAvg(EnergyPlusData &state,
         General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
         resultCells(LoadCompCol::SensInst, LoadCompRow::PowerGen) = AvgData(timeOfMax);
         resCellsUsd(LoadCompCol::SensInst, LoadCompRow::PowerGen) = true;
-        AvgData = powerGenDelaySeq(_);
+        AvgData = powerGenDelaySeq;
         General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
         resultCells(LoadCompCol::SensDelay, LoadCompRow::PowerGen) = AvgData(timeOfMax);
         resCellsUsd(LoadCompCol::SensDelay, LoadCompRow::PowerGen) = true;
@@ -16287,7 +16288,7 @@ void ComputeTableBodyUsingMovingAvg(EnergyPlusData &state,
         resCellsUsd(LoadCompCol::SensInst, LoadCompRow::FeneCond) = true;
 
         // FENESTRATION SOLAR
-        AvgData = feneSolarDelaySeq(_);
+        AvgData = feneSolarDelaySeq;
         General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
         resultCells(LoadCompCol::SensDelay, LoadCompRow::FeneSolr) = AvgData(timeOfMax);
         resCellsUsd(LoadCompCol::SensDelay, LoadCompRow::FeneSolr) = true;
@@ -16306,7 +16307,9 @@ void ComputeTableBodyUsingMovingAvg(EnergyPlusData &state,
                         curExtBoundCond = DataSurfaces::Ground;
                     }
                 }
-                AvgData = surfDelaySeq(_, kSurf);
+                for (int iTS = 1; iTS <= numTSinDay; ++iTS) {
+                    AvgData(iTS) = surfDelaySeq(iTS, kSurf);
+                }
                 General::MovingAvg(AvgData, state.dataSize->NumTimeStepsInAvg);
                 Real64 singleSurfDelay = AvgData(timeOfMax);
                 switch (state.dataSurface->Surface(kSurf).Class) {
@@ -17431,7 +17434,7 @@ void WriteTextLine(EnergyPlusData &state, std::string const &lineOfText, bool co
 }
 
 void WriteTable(EnergyPlusData &state,
-                Array2S_string const body, // row,column
+                Array2D_string const &body, // row,column
                 const Array1D_string &rowLabels,
                 const Array1D_string &columnLabels,
                 Array1D_int &widthColumn,
@@ -17487,8 +17490,8 @@ void WriteTable(EnergyPlusData &state,
 
     // create blank string
     // get sizes of arrays
-    int rowsBody = isize(body, 2);
-    int colsBody = isize(body, 1);
+    int rowsBody = body.isize2();
+    int colsBody = body.isize1();
     int rowsRowLabels = isize(rowLabels);
     int colsColumnLabels = isize(columnLabels);
     int const colsWidthColumn = isize(widthColumn);
@@ -18209,10 +18212,10 @@ void ResetMonthlyGathering(EnergyPlusData &state)
                 ort->MonthlyColumns(curCol).duration = 0.0;
                 if (ort->MonthlyColumns(curCol).aggType == AggType::Maximum ||
                     ort->MonthlyColumns(curCol).aggType == AggType::MaximumDuringHoursShown) {
-                    ort->MonthlyColumns(curCol).reslt = -HUGE_(state.dataOutRptTab->BigNumRMG);
+                    ort->MonthlyColumns(curCol).reslt = std::numeric_limits<Real64>::lowest();
                 } else if (ort->MonthlyColumns(curCol).aggType == AggType::Minimum ||
                            ort->MonthlyColumns(curCol).aggType == AggType::MinimumDuringHoursShown) {
-                    ort->MonthlyColumns(curCol).reslt = HUGE_(state.dataOutRptTab->BigNumRMG);
+                    ort->MonthlyColumns(curCol).reslt = std::numeric_limits<Real64>::max();
                 } else {
                     ort->MonthlyColumns(curCol).reslt = 0.0;
                 }
@@ -18226,7 +18229,6 @@ void ResetBinGathering(EnergyPlusData const &state)
     // Jason Glazer - October 2015
     // Reset all timebins gathering arrays to zero for multi-year simulations
     // so that only last year is reported in tabular reports
-    Real64 constexpr bigVal(0.0); // used with HUGE: Value doesn't matter, only type: Initialize so compiler doesn't warn about use uninitialized
     auto const &ort = state.dataOutRptTab;
 
     // clear the binning arrays to zeros
@@ -18245,8 +18247,8 @@ void ResetBinGathering(EnergyPlusData const &state)
 
     // re-initialize statistics counters
     for (auto &e : ort->BinStatistics) {
-        e.minimum = HUGE_(bigVal);
-        e.maximum = -HUGE_(bigVal);
+        e.minimum = std::numeric_limits<Real64>::max();
+        e.maximum = std::numeric_limits<Real64>::lowest();
         e.n = 0;
         e.sum = 0.0;
         e.sum2 = 0.0;
@@ -18425,8 +18427,6 @@ void ResetRemainingPredefinedEntries(EnergyPlusData &state)
     // Reset all entries that are added to the predefined reports in the FillRemainingPredefinedEntries() function to zero for multi-year
     // simulations so that only last year is reported in tabular reports
 
-    Real64 constexpr bigVal(0.0); // used with HUGE: Value doesn't matter, only type: Initialize so compiler doesn't warn about use uninitialized
-
     for (int iLight = 1; iLight <= state.dataHeatBal->TotLights; ++iLight) {
         state.dataHeatBal->Lights(iLight).SumTimeNotZeroCons = 0.;
         state.dataHeatBal->Lights(iLight).SumConsumption = 0.;
@@ -18441,16 +18441,16 @@ void ResetRemainingPredefinedEntries(EnergyPlusData &state)
 
                 thisZonePreDefRep.MechVentVolTotalOcc = 0.;
                 thisZonePreDefRep.MechVentVolTotalOccStdDen = 0.;
-                thisZonePreDefRep.MechVentVolMin = HUGE_(bigVal);
+                thisZonePreDefRep.MechVentVolMin = std::numeric_limits<Real64>::max();
                 thisZonePreDefRep.InfilVolTotalOcc = 0.;
                 thisZonePreDefRep.InfilVolTotalOccStdDen = 0.;
-                thisZonePreDefRep.InfilVolMin = HUGE_(bigVal);
+                thisZonePreDefRep.InfilVolMin = std::numeric_limits<Real64>::max();
                 thisZonePreDefRep.AFNInfilVolTotalOcc = 0.;
                 thisZonePreDefRep.AFNInfilVolTotalOccStdDen = 0.;
-                thisZonePreDefRep.AFNInfilVolMin = HUGE_(bigVal);
+                thisZonePreDefRep.AFNInfilVolMin = std::numeric_limits<Real64>::max();
                 thisZonePreDefRep.SimpVentVolTotalOcc = 0.;
                 thisZonePreDefRep.SimpVentVolTotalOccStdDen = 0.;
-                thisZonePreDefRep.SimpVentVolMin = HUGE_(bigVal);
+                thisZonePreDefRep.SimpVentVolMin = std::numeric_limits<Real64>::max();
                 thisZonePreDefRep.AFNVentVolTotalOccStdDen = 0.;
                 thisZonePreDefRep.TotTimeOcc = 0.;
             }

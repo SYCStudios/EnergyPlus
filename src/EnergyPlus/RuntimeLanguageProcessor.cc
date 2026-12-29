@@ -53,8 +53,6 @@
 // ObjexxFCL Headers
 #include <ObjexxFCL/Array.functions.hh>
 #include <ObjexxFCL/Array2D.hh>
-#include <ObjexxFCL/ArrayS.functions.hh>
-#include <ObjexxFCL/char.functions.hh>
 #include <ObjexxFCL/random.hh>
 #include <ObjexxFCL/string.functions.hh>
 #include <ObjexxFCL/time.hh>
@@ -87,7 +85,7 @@ namespace EnergyPlus::RuntimeLanguageProcessor {
 // Using/Aliasing
 using namespace DataRuntimeLanguage;
 
-void InitializeRuntimeLanguage(EnergyPlusData &state)
+void InitializeRuntimeLanguage(EnergyPlusData &state, EMSManager::EMSCallFrom iCalledFrom)
 {
 
     // SUBROUTINE INFORMATION:
@@ -104,7 +102,6 @@ void InitializeRuntimeLanguage(EnergyPlusData &state)
     Real64 TimeStepSys = state.dataHVACGlobal->TimeStepSys;
 
     Real64 tmpCurrentTime(0.0);
-    Real64 tmpMinutes(0.0);
     Real64 tmpHours(0.0);
     Real64 tmpCurEnvirNum(0.0);
     Array1D_int datevalues(8);
@@ -173,7 +170,7 @@ void InitializeRuntimeLanguage(EnergyPlusData &state)
             // datevalues(1)+datevalues(2)+datevalues(3)+  &
             // datevalues(5)+datevalues(6)+datevalues(7)+datevalues(8)
             state.dataRuntimeLang->ErlVariable(state.dataRuntimeLangProcessor->ActualTimeNum).Value =
-                SetErlValueNumber(double(sum(datevalues({5, 8}))));
+                SetErlValueNumber(double(datevalues(5) + datevalues(6) + datevalues(7) + datevalues(8)));
             // datevalues(5)+datevalues(6)+datevalues(7)+datevalues(8)
             //    ELSE
             //      ErlVariable(ActualDateAndTimeNum)%Value  = SetErlValueNumber(REAL(RANDOM_NUMBER(X=509),r64))
@@ -203,15 +200,23 @@ void InitializeRuntimeLanguage(EnergyPlusData &state)
     tmpHours = double(state.dataGlobal->HourOfDay - 1); // no, just stay on 0..23+ DSTadjust ! offset by 1 and daylight savings time
     state.dataRuntimeLang->ErlVariable(state.dataRuntimeLangProcessor->HourVariableNum).Value = SetErlValueNumber(tmpHours);
 
-    if (TimeStepSys < state.dataGlobal->TimeStepZone) {
-        // CurrentTime is for end of zone timestep, need to account for system timestep
+    constexpr Real64 zoneEndTolerance = 1.0e-9; // hours, to allow for roundoff from accumulating system timesteps
+    bool const isInteriorSystemStep = isSystemTimestepCallingPoint(iCalledFrom) && TimeStepSys > 0.0 &&
+                                      SysTimeElapsed + TimeStepSys < state.dataGlobal->TimeStepZone - zoneEndTolerance;
+    if (iCalledFrom == EMSManager::EMSCallFrom::BeginZoneTimestepBeforeSetCurrentWeather) {
+        // SetCurrentWeather has not advanced CurrentTime to this zone timestep yet.
+        tmpCurrentTime = tmpHours + state.dataGlobal->TimeStep * state.dataGlobal->TimeStepZone;
+    } else if (isInteriorSystemStep) {
         tmpCurrentTime = state.dataGlobal->CurrentTime - state.dataGlobal->TimeStepZone + SysTimeElapsed + TimeStepSys;
     } else {
         tmpCurrentTime = state.dataGlobal->CurrentTime;
     }
     state.dataRuntimeLang->ErlVariable(state.dataRuntimeLangProcessor->CurrentTimeVariableNum).Value = SetErlValueNumber(tmpCurrentTime);
-    tmpMinutes = ((tmpCurrentTime - double(state.dataGlobal->HourOfDay - 1)) * 60.0); // -1.0 // off by 1
-    state.dataRuntimeLang->ErlVariable(state.dataRuntimeLangProcessor->MinuteVariableNum).Value = SetErlValueNumber(tmpMinutes);
+
+    // Zone timesteps end on whole minutes, and Erl compares these values exactly.
+    Real64 const minutes = (tmpCurrentTime - tmpHours) * Constant::rMinutesInHour;
+    state.dataRuntimeLang->ErlVariable(state.dataRuntimeLangProcessor->MinuteVariableNum).Value =
+        SetErlValueNumber(isInteriorSystemStep ? minutes : std::round(minutes));
     // Subtract 7 from HolidayIndex to maintain compatibility for EMS where 1=Holiday,2=SummerDesignDay, 3=WinterDesignDay, 4=CustomDay1,
     // 5=CustomDay2, but not <0
     if (state.dataEnvrn->HolidayIndex == 0) {
@@ -238,6 +243,21 @@ void InitializeRuntimeLanguage(EnergyPlusData &state)
         state.dataRuntimeLang->ErlVariable(state.dataRuntimeLangProcessor->WarmUpFlagNum).Value = SetErlValueNumber(1.0);
     } else {
         state.dataRuntimeLang->ErlVariable(state.dataRuntimeLangProcessor->WarmUpFlagNum).Value = SetErlValueNumber(0.0);
+    }
+}
+
+bool isSystemTimestepCallingPoint(EMSManager::EMSCallFrom iCalledFrom)
+{
+    switch (iCalledFrom) {
+    case EMSManager::EMSCallFrom::BeforeHVACManagers:
+    case EMSManager::EMSCallFrom::AfterHVACManagers:
+    case EMSManager::EMSCallFrom::HVACIterationLoop:
+    case EMSManager::EMSCallFrom::UserDefinedComponentModel:
+    case EMSManager::EMSCallFrom::EndSystemTimestepBeforeHVACReporting:
+    case EMSManager::EMSCallFrom::EndSystemTimestepAfterHVACReporting:
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -287,6 +307,9 @@ void BeginEnvrnInitializeRuntimeLanguage(EnergyPlusData &state)
         if (ErlVariableNum == state.dataRuntimeLangProcessor->ActualTimeNum) {
             continue;
         }
+        if (ErlVariableNum == state.dataRuntimeLangProcessor->TimeStepsPerHourVariableNum) {
+            continue;
+        }
 
         // need to preserve curve index variables
         bool CycleThisVariable = false;
@@ -308,13 +331,11 @@ void BeginEnvrnInitializeRuntimeLanguage(EnergyPlusData &state)
             continue;
         }
 
-        if (state.dataRuntimeLang->ErlVariable(ErlVariableNum).Value.initialized) {
-            state.dataRuntimeLang->ErlVariable(ErlVariableNum).Value =
-                SetErlValueNumber(0.0, state.dataRuntimeLang->ErlVariable(ErlVariableNum).Value);
-
-            if (!state.dataRuntimeLang->ErlVariable(ErlVariableNum).Value.SetupInit) {
-                state.dataRuntimeLang->ErlVariable(ErlVariableNum).Value.initialized = false;
-            }
+        auto &value = state.dataRuntimeLang->ErlVariable(ErlVariableNum).Value;
+        if (value.initialized || value.Type == Value::Error) {
+            bool const initialized = value.initialized && value.SetupInit;
+            value = SetErlValueNumber(0.0, value);
+            value.initialized = initialized;
         }
     }
     // reinitialize state of actuators
@@ -342,8 +363,8 @@ void BeginEnvrnInitializeRuntimeLanguage(EnergyPlusData &state)
 
     // reinitialize trend variables so old data are purged
     for (int TrendVarNum = 1; TrendVarNum <= state.dataRuntimeLang->NumErlTrendVariables; ++TrendVarNum) {
-        int TrendDepth = state.dataRuntimeLang->TrendVariable(TrendVarNum).LogDepth;
-        state.dataRuntimeLang->TrendVariable(TrendVarNum).TrendValARR({1, TrendDepth}) = 0.0;
+        // TrendValARR is allocated to LogDepth
+        state.dataRuntimeLang->TrendVariable(TrendVarNum).TrendValARR = 0.0;
     }
 
     // reinitialize sensors
@@ -734,7 +755,9 @@ int AddInstruction(EnergyPlusData &state,
         TempStack = thisErlStack;
         thisErlStack.Instruction.deallocate();
         thisErlStack.Instruction.allocate(thisErlStack.NumInstructions + 1);
-        thisErlStack.Instruction({1, thisErlStack.NumInstructions}) = TempStack.Instruction({1, thisErlStack.NumInstructions});
+        for (int i = 1; i <= thisErlStack.NumInstructions; ++i) {
+            thisErlStack.Instruction(i) = TempStack.Instruction(i);
+        }
         ++thisErlStack.NumInstructions;
     }
 
@@ -787,7 +810,9 @@ void AddError(EnergyPlusData &state,
         TempStack = thisErlStack;
         thisErlStack.Error.deallocate();
         thisErlStack.Error.allocate(thisErlStack.NumErrors + 1);
-        thisErlStack.Error({1, thisErlStack.NumErrors}) = TempStack.Error({1, thisErlStack.NumErrors});
+        for (int i = 1; i <= thisErlStack.NumErrors; ++i) {
+            thisErlStack.Error(i) = TempStack.Error(i);
+        }
         ++thisErlStack.NumErrors;
     }
 
@@ -844,7 +869,7 @@ ErlValueType EvaluateStack(EnergyPlusData &state, int const StackNum)
 
             } else if (SELECT_CASE_var == DataRuntimeLanguage::ErlKeywordParam::Return) {
                 if (thisInstruction.Argument1 > 0) {
-                    ReturnValue = EvaluateExpression(state, thisInstruction.Argument1, seriousErrorFound);
+                    ReturnValue = EvaluateExpression(state, thisInstruction.Argument1, seriousErrorFound, StackNum, InstructionNum);
                 }
                 WriteTrace(state, StackNum, InstructionNum, ReturnValue, seriousErrorFound);
                 break; // RETURN always terminates an instruction stack
@@ -853,24 +878,31 @@ ErlValueType EvaluateStack(EnergyPlusData &state, int const StackNum)
 
                 ESVariableNum = thisInstruction.Argument1;
                 auto &thisErlVar = state.dataRuntimeLang->ErlVariable(ESVariableNum);
-                ReturnValue = EvaluateExpression(state, thisInstruction.Argument2, seriousErrorFound);
-                if ((!thisErlVar.ReadOnly) && (!thisErlVar.Value.TrendVariable)) {
-                    // #10279 - We don't do `thisErlVar.Value = ReturnValue;` because we don't want to copy TrendVariable stuff
+                ReturnValue = EvaluateExpression(state, thisInstruction.Argument2, seriousErrorFound, StackNum, InstructionNum);
+                if (!thisErlVar.ReadOnly) {
+                    // Preserve the destination's trend registration and setup initialization rules (#10279).
                     thisErlVar.Value.Type = ReturnValue.Type;
                     thisErlVar.Value.Number = ReturnValue.Number;
-                    // thisErlVar.Value.String = ReturnValue.String;
                     thisErlVar.Value.Error = ReturnValue.Error;
-                    thisErlVar.Value.initialized = ReturnValue.initialized;
-                } else if (thisErlVar.Value.TrendVariable) {
-                    thisErlVar.Value.Number = ReturnValue.Number;
-                    thisErlVar.Value.Error = ReturnValue.Error;
+                    thisErlVar.Value.errorSource = ReturnValue.errorSource;
+                    if (ReturnValue.Type == Value::Error) {
+                        auto &source = thisErlVar.Value.errorSource;
+                        if (source.stackNum == 0) {
+                            source.stackNum = StackNum;
+                            source.lineNum = thisInstruction.LineNum;
+                        }
+                        source.variableNum = ESVariableNum;
+                    }
+                    thisErlVar.Value.initialized = thisErlVar.Value.TrendVariable || ReturnValue.initialized;
+                    if (thisErlVar.IsActuator) {
+                        state.dataRuntimeLang->anyActuatorWritten = true;
+                    }
                 }
 
                 WriteTrace(state, StackNum, InstructionNum, ReturnValue, seriousErrorFound);
 
             } else if (SELECT_CASE_var == DataRuntimeLanguage::ErlKeywordParam::Run) {
                 ReturnValue.Type = Value::String;
-                ReturnValue.String = "";
                 WriteTrace(state, StackNum, InstructionNum, ReturnValue, seriousErrorFound);
                 ReturnValue = EvaluateStack(state, thisInstruction.Argument1);
             } else if ((SELECT_CASE_var == DataRuntimeLanguage::ErlKeywordParam::If) ||
@@ -878,7 +910,7 @@ ErlValueType EvaluateStack(EnergyPlusData &state, int const StackNum)
                 ExpressionNum = thisInstruction.Argument1;
                 InstructionNum2 = thisInstruction.Argument2;
                 if (ExpressionNum > 0) { // could be 0 if this was an ELSE
-                    ReturnValue = EvaluateExpression(state, ExpressionNum, seriousErrorFound);
+                    ReturnValue = EvaluateExpression(state, ExpressionNum, seriousErrorFound, StackNum, InstructionNum);
                     WriteTrace(state, StackNum, InstructionNum, ReturnValue, seriousErrorFound);
                     if (ReturnValue.Number == 0.0) { //  This is the FALSE case
                         // Eventually should handle strings and arrays too
@@ -896,21 +928,19 @@ ErlValueType EvaluateStack(EnergyPlusData &state, int const StackNum)
 
                 // For debug purposes only...
                 ReturnValue.Type = Value::String;
-                ReturnValue.String = ""; // IntegerToString(InstructionNum)
 
                 continue;
                 // PE if this ever went out of bounds, would the DO loop save it?  or need check here?
 
             } else if (SELECT_CASE_var == DataRuntimeLanguage::ErlKeywordParam::EndIf) {
                 ReturnValue.Type = Value::String;
-                ReturnValue.String = "";
                 WriteTrace(state, StackNum, InstructionNum, ReturnValue, seriousErrorFound);
 
             } else if (SELECT_CASE_var == DataRuntimeLanguage::ErlKeywordParam::While) {
                 // evaluate expression at while, skip to past endwhile if not true
                 ExpressionNum = thisInstruction.Argument1;
                 InstructionNum2 = thisInstruction.Argument2;
-                ReturnValue = EvaluateExpression(state, ExpressionNum, seriousErrorFound);
+                ReturnValue = EvaluateExpression(state, ExpressionNum, seriousErrorFound, StackNum, InstructionNum);
                 WriteTrace(state, StackNum, InstructionNum, ReturnValue, seriousErrorFound);
                 if (ReturnValue.Number == 0.0) { //  This is the FALSE case
                     // Eventually should handle strings and arrays too
@@ -922,17 +952,15 @@ ErlValueType EvaluateStack(EnergyPlusData &state, int const StackNum)
                 // reevaluate expression at While and goto there if true, otherwise continue
                 ExpressionNum = thisInstruction.Argument1;
                 InstructionNum2 = thisInstruction.Argument2;
-                ReturnValue = EvaluateExpression(state, ExpressionNum, seriousErrorFound);
-                if ((ReturnValue.Number != 0.0) && (WhileLoopExitCounter <= MaxWhileLoopIterations)) { //  This is the True case
-                    // Eventually should handle strings and arrays too
-                    WriteTrace(state, StackNum, InstructionNum, ReturnValue, seriousErrorFound); // duplicative?
+                ReturnValue = EvaluateExpression(state, ExpressionNum, seriousErrorFound, StackNum, InstructionNum2);
+                if (ReturnValue.Type == Value::Error) {
+                    WriteTrace(state, StackNum, InstructionNum2, ReturnValue, seriousErrorFound);
+                } else if ((ReturnValue.Number != 0.0) && (WhileLoopExitCounter <= MaxWhileLoopIterations)) {
+                    WriteTrace(state, StackNum, InstructionNum, ReturnValue, seriousErrorFound);
                     InstructionNum = InstructionNum2;
                     ++WhileLoopExitCounter;
-
                     continue;
-                } // false, leave while block
-                if (WhileLoopExitCounter > MaxWhileLoopIterations) {
-                    WhileLoopExitCounter = 0;
+                } else if (WhileLoopExitCounter > MaxWhileLoopIterations) {
                     ReturnValue.Type = Value::Error;
                     ReturnValue.Error = "Maximum WHILE loop iteration limit reached";
                     WriteTrace(state, StackNum, InstructionNum, ReturnValue, seriousErrorFound);
@@ -940,8 +968,8 @@ ErlValueType EvaluateStack(EnergyPlusData &state, int const StackNum)
                     ReturnValue.Type = Value::Number;
                     ReturnValue.Number = 0.0;
                     WriteTrace(state, StackNum, InstructionNum, ReturnValue, seriousErrorFound);
-                    WhileLoopExitCounter = 0;
                 }
+                WhileLoopExitCounter = 0;
 
             } else {
                 ShowFatalError(state, "Fatal error in RunStack:  Unknown keyword.");
@@ -952,6 +980,19 @@ ErlValueType EvaluateStack(EnergyPlusData &state, int const StackNum)
     } // InstructionNum
 
     return ReturnValue;
+}
+
+static std::string describeErlError(EnergyPlusData const &state, ErlValueType const &value)
+{
+    auto const &source = value.errorSource;
+    if (source.stackNum == 0) {
+        return value.Error;
+    }
+    return std::format("Variable '{}' carries an error from {} line {}: {}",
+                       state.dataRuntimeLang->ErlVariable(source.variableNum).Name,
+                       state.dataRuntimeLang->ErlStack(source.stackNum).Name,
+                       source.lineNum,
+                       std::string_view(value.Error));
 }
 
 void WriteTrace(EnergyPlusData &state, int const StackNum, int const InstructionNum, ErlValueType const &ReturnValue, bool const seriousErrorFound)
@@ -1005,7 +1046,7 @@ void WriteTrace(EnergyPlusData &state, int const StackNum, int const Instruction
     LineNum = state.dataRuntimeLang->ErlStack(StackNum).Instruction(InstructionNum).LineNum;
     LineNumString = std::to_string(LineNum);
     LineString = state.dataRuntimeLang->ErlStack(StackNum).Line(LineNum);
-    cValueString = ValueToString(ReturnValue);
+    cValueString = ValueToString(state, ReturnValue);
 
     // put together timestamp info
     if (state.dataGlobal->WarmupFlag) {
@@ -1141,7 +1182,7 @@ void ParseExpression(EnergyPlusData &state,
         PeriodFound = false;
         ErrorFlag = false;
         LastED = false;
-        if (is_any_of(NextChar, "0123456789.")) {
+        if (std::string_view("0123456789.").find(NextChar) != std::string_view::npos) {
             // Parse a number literal token
             ++Pos;
             StringToken += NextChar;
@@ -1155,7 +1196,7 @@ void ParseExpression(EnergyPlusData &state,
 
             while (Pos < LastPos) {
                 NextChar = String[Pos];
-                if (is_any_of(NextChar, "0123456789.eEdD")) {
+                if (std::string_view("0123456789.eEdD").find(NextChar) != std::string_view::npos) {
                     ++Pos;
                     if (NextChar == '.') {
                         if (PeriodFound) {
@@ -1170,7 +1211,7 @@ void ParseExpression(EnergyPlusData &state,
                         }
                         PeriodFound = true;
                     }
-                    if (is_any_of(NextChar, "eEdD")) {
+                    if (std::string_view("eEdD").find(NextChar) != std::string_view::npos) {
                         StringToken += NextChar;
                         if (LastED) {
                             ShowSevereError(state, std::format("EMS Parse Expression, for \"{}\".", state.dataRuntimeLang->ErlStack(StackNum).Name));
@@ -1187,7 +1228,7 @@ void ParseExpression(EnergyPlusData &state,
                     } else {
                         StringToken += NextChar;
                     }
-                } else if (is_any_of(NextChar, "+-")) { // +/- following an ED is okay.
+                } else if (std::string_view("+-").find(NextChar) != std::string_view::npos) { // +/- following an ED is okay.
                     if (LastED) {
                         StringToken += NextChar;
                         ++Pos;
@@ -1196,8 +1237,8 @@ void ParseExpression(EnergyPlusData &state,
                         // +/- will be processed on next pass, nothing needs to be done after a numeral
                         break;
                     }
-                } else if (is_any_of(NextChar, " +-*/^=<>)")) { // Any binary operator is okay
-                    break;                                      // End of token
+                } else if (std::string_view(" +-*/^=<>)").find(NextChar) != std::string_view::npos) { // Any binary operator is okay
+                    break;                                                                            // End of token
                 } else {
                     // Error: strange sequence of characters:  return TokenString//NextChar   e.g.,  234.44a or 234.44%
                     StringToken += NextChar;
@@ -1230,7 +1271,7 @@ void ParseExpression(EnergyPlusData &state,
                 }
             }
 
-        } else if (is_any_of(NextChar, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")) {
+        } else if (std::string_view("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ").find(NextChar) != std::string_view::npos) {
             // Parse an undetermined string token (could be a variable, subroutine, or named operator)
             ++Pos;
             StringToken += NextChar;
@@ -1240,10 +1281,10 @@ void ParseExpression(EnergyPlusData &state,
 
             while (Pos < LastPos) {
                 NextChar = String[Pos];
-                if (is_any_of(NextChar, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")) {
+                if (std::string_view("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789").find(NextChar) != std::string_view::npos) {
                     ++Pos;
                     StringToken += NextChar;
-                } else if (is_any_of(NextChar, " +-*/^=<>()")) {
+                } else if (std::string_view(" +-*/^=<>()").find(NextChar) != std::string_view::npos) {
                     break; // End of token
                 } else {
                     // Error: bad syntax:  return TokenString//NextChar   e.g.,  var1$ or b%
@@ -1259,7 +1300,7 @@ void ParseExpression(EnergyPlusData &state,
             }
             state.dataRuntimeLangProcessor->PEToken(NumTokens).Variable = NewEMSVariable(state, StringToken, StackNum);
 
-        } else if (is_any_of(NextChar, "+-*/^=<>@|&")) {
+        } else if (std::string_view("+-*/^=<>@|&").find(NextChar) != std::string_view::npos) {
             // Parse an operator token
             if (NextChar == '-') {
                 StringToken = "-";
@@ -1428,7 +1469,7 @@ void ParseExpression(EnergyPlusData &state,
 
             ++Pos;
 
-        } else if (is_any_of(NextChar, "()")) {
+        } else if (std::string_view("()").find(NextChar) != std::string_view::npos) {
             // Parse a parenthesis token
             ++Pos;
             StringToken = NextChar;
@@ -1445,7 +1486,7 @@ void ParseExpression(EnergyPlusData &state,
                 state.dataRuntimeLangProcessor->PEToken(NumTokens).Parenthesis = Token::ParenthesisRight;
             }
 
-        } else if (is_any_of(NextChar, "\"")) {
+        } else if (std::string_view("\"").find(NextChar) != std::string_view::npos) {
             // Parse a string literal token
             if (state.dataSysVars->DeveloperFlag) {
                 print(state.files.debug, "{}\n", "LITERAL STRING");
@@ -1532,7 +1573,9 @@ int ProcessTokens(
                         LastPos = TokenNum;
                         NumSubTokens = LastPos - Pos - 1;
                         SubTokenList.allocate(NumSubTokens);
-                        SubTokenList({1, NumSubTokens}) = Token({Pos + 1, LastPos - 1}); // Need to check that these don't exceed bounds
+                        for (int i = 1; i <= NumSubTokens; ++i) { // Need to check that these don't exceed bounds
+                            SubTokenList(i) = Token(Pos + i);
+                        }
                         ExpressionNum = ProcessTokens(state, SubTokenList, NumSubTokens, StackNum, ParsingString);
                         SubTokenList.deallocate();
 
@@ -1540,7 +1583,9 @@ int ProcessTokens(
                         NewNumTokens = NumTokens - NumSubTokens - 1;
                         if (NewNumTokens > 0) {
                             if (LastPos + 1 <= NumTokens) {
-                                Token({Pos + 1, NewNumTokens}) = Token({LastPos + 1, _});
+                                for (int i = Pos + 1; i <= NewNumTokens; ++i) { // shift left, forward copy is overlap-safe
+                                    Token(i) = Token(i + LastPos - Pos);
+                                }
                             }
                             Token.redimension(NewNumTokens);
                             Token(Pos).Type = Token::Expression;
@@ -1590,60 +1635,27 @@ int ProcessTokens(
                 // if first token is for a built-in function starting with "@" then okay, otherwise the operator needs a LHS
                 if (static_cast<int>(Token(TokenNum).Operator) > static_cast<int>(ErlFunc::LogicalOR)) { // we have a function expression to set up
                     ExpressionNum = NewExpression(state);
-                    state.dataRuntimeLang->ErlExpression(ExpressionNum).Operator = static_cast<ErlFunc>(OperatorNum);
+                    auto &expression = state.dataRuntimeLang->ErlExpression(ExpressionNum);
+                    expression.Operator = static_cast<ErlFunc>(OperatorNum);
                     NumOperands = ErlFuncNumOperands[OperatorNum];
-                    state.dataRuntimeLang->ErlExpression(ExpressionNum).NumOperands = NumOperands;
-                    state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand.allocate(NumOperands);
-
-                    state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(1).Type = static_cast<Value>(static_cast<int>(Token(Pos + 1).Type));
-                    state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(1).Number = Token(Pos + 1).Number;
-                    state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(1).Expression = Token(Pos + 1).Expression;
-                    state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(1).Variable = Token(Pos + 1).Variable;
-                    if (Token(Pos + 1).Variable > 0) {
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(1).TrendVariable =
-                            state.dataRuntimeLang->ErlVariable(Token(Pos + 1).Variable).Value.TrendVariable;
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(1).TrendVarPointer =
-                            state.dataRuntimeLang->ErlVariable(Token(Pos + 1).Variable).Value.TrendVarPointer;
+                    expression.NumOperands = NumOperands;
+                    expression.Operand.allocate(NumOperands);
+                    for (int arg = 1; arg <= std::min(NumOperands, NumTokens - 1); ++arg) {
+                        auto &operand = expression.Operand(arg);
+                        auto const &token = Token(Pos + arg);
+                        operand.Type = static_cast<Value>(static_cast<int>(token.Type));
+                        operand.Number = token.Number;
+                        operand.Expression = token.Expression;
+                        operand.Variable = token.Variable;
                     }
-                    if ((NumOperands >= 2) && (NumTokens >= 3)) {
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(2).Type =
-                            static_cast<Value>(static_cast<int>(Token(Pos + 2).Type));
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(2).Number = Token(Pos + 2).Number;
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(2).Expression = Token(Pos + 2).Expression;
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(2).Variable = Token(Pos + 2).Variable;
+                    auto &firstOperand = expression.Operand(1);
+                    if (firstOperand.Type == Value::Variable) {
+                        auto const &value = state.dataRuntimeLang->ErlVariable(firstOperand.Variable).Value;
+                        firstOperand.TrendVariable = value.TrendVariable;
+                        firstOperand.TrendVarPointer = value.TrendVarPointer;
                     }
-
-                    if ((NumOperands >= 3) && (NumTokens >= 4)) {
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(3).Type =
-                            static_cast<Value>(static_cast<int>(Token(Pos + 3).Type));
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(3).Number = Token(Pos + 3).Number;
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(3).Expression = Token(Pos + 3).Expression;
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(3).Variable = Token(Pos + 3).Variable;
-                        if ((NumOperands == 3) && (NumTokens - 4 > 0)) { // too many tokens for this non-binary operator
-                            ShowFatalError(state, "EMS error parsing tokens, too many for built-in function");
-                        }
-                    }
-
-                    if ((NumOperands >= 4) && (NumTokens >= 5)) {
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(4).Type =
-                            static_cast<Value>(static_cast<int>(Token(Pos + 4).Type));
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(4).Number = Token(Pos + 4).Number;
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(4).Expression = Token(Pos + 4).Expression;
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(4).Variable = Token(Pos + 4).Variable;
-                        if ((NumOperands == 4) && (NumTokens - 5 > 0)) { // too many tokens for this non-binary operator
-                            ShowFatalError(state, "EMS error parsing tokens, too many for built-in function");
-                        }
-                    }
-
-                    if ((NumOperands == 5) && (NumTokens >= 6)) {
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(5).Type =
-                            static_cast<Value>(static_cast<int>(Token(Pos + 5).Type));
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(5).Number = Token(Pos + 5).Number;
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(5).Expression = Token(Pos + 5).Expression;
-                        state.dataRuntimeLang->ErlExpression(ExpressionNum).Operand(5).Variable = Token(Pos + 5).Variable;
-                        if (NumTokens - 6 > 0) { // too many tokens for this non-binary operator
-                            ShowFatalError(state, "EMS error parsing tokens, too many for  built-in function");
-                        }
+                    if (NumOperands >= 3 && NumTokens > NumOperands + 1) {
+                        ShowFatalError(state, "EMS error parsing tokens, too many for built-in function");
                     }
                     break;
                 }
@@ -1680,7 +1692,9 @@ int ProcessTokens(
             // Replace the three tokens with one expression token
             if ((NumOperands == 2) && (NumTokens - 2 > 0)) {
                 if (Pos + 2 <= NumTokens) {
-                    Token({Pos, NumTokens - 2}) = Token({Pos + 2, _});
+                    for (int i = Pos; i <= NumTokens - 2; ++i) { // shift left, forward copy is overlap-safe
+                        Token(i) = Token(i + 2);
+                    }
                 }
                 Token(Pos - 1).Type = Token::Expression;
                 Token(Pos - 1).Expression = ExpressionNum;
@@ -1755,7 +1769,15 @@ int NewExpression(EnergyPlusData &state)
     return state.dataRuntimeLang->NumExpressions;
 }
 
-ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, bool &seriousErrorFound)
+static ErlValueType uninitializedVariableError(ErlVariableType const &variable)
+{
+    ErlValueType error;
+    error.Type = Value::Error;
+    error.Error = std::format("EvaluateExpression: Variable = '{}' used in expression has not been initialized!", variable.Name);
+    return error;
+}
+
+ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, bool &seriousErrorFound, int const StackNum, int const InstructionNum)
 {
 
     // FUNCTION INFORMATION:
@@ -1772,7 +1794,6 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
     // USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY : IEEE_IS_NAN ! Use IEEE_IS_NAN when GFortran supports it
     // Using/Aliasing
     using namespace Psychrometrics;
-    using Curve::CurveValue;
 
     // Return value
     ErlValueType ReturnValue;
@@ -1792,9 +1813,6 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
     Real64 UnitCircleTest;  // local temporary for Box-Muller algo
     Real64 TestValue;       // local temporary
 
-    // Object Data
-    Array1D<ErlValueType> Operand;
-
     constexpr std::string_view EMSBuiltInFunction = "EMS Built-In Function";
 
     ReturnValue.Type = Value::Number;
@@ -1802,45 +1820,131 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
 
     if (ExpressionNum > 0) {
         auto const &thisErlExpression = state.dataRuntimeLang->ErlExpression(ExpressionNum);
-        // is there a way to keep these and not allocate and deallocate all the time?
-        Operand.allocate(thisErlExpression.NumOperands);
+        // Reuse an operand buffer per recursion depth rather than allocating a new array on every call.
+        // std::deque keeps references to existing buffers valid when a deeper level is added.
+        auto &langProc = *state.dataRuntimeLangProcessor;
+        if (langProc.OperandPoolDepth >= static_cast<int>(langProc.OperandPool.size())) {
+            langProc.OperandPool.emplace_back();
+        }
+        auto &Operand = langProc.OperandPool[langProc.OperandPoolDepth];
+        struct OperandPoolDepthGuard
+        {
+            int &depth;
+            explicit OperandPoolDepthGuard(int &d) : depth(d)
+            {
+                ++depth;
+            }
+            ~OperandPoolDepthGuard()
+            {
+                --depth;
+            }
+        } const depthGuard(langProc.OperandPoolDepth);
+        if (static_cast<int>(Operand.size()) < thisErlExpression.NumOperands) {
+            Operand.allocate(thisErlExpression.NumOperands);
+        }
         // Reduce operands down to literals
+        auto const op = thisErlExpression.Operator;
+        auto const runtimeErrorsAreSerious = [&state] {
+            return !state.dataGlobal->DoingSizing && !state.dataGlobal->KickOffSimulation && !state.dataEMSMgr->FinishProcessingUserInput;
+        };
+        Curve::Curve *curve = nullptr;
+        bool hasSeriousOperandError = false;
         for (int OperandNum = 1; OperandNum <= thisErlExpression.NumOperands; ++OperandNum) {
             auto &thisOperand = Operand(OperandNum);
-            thisOperand = thisErlExpression.Operand(OperandNum);
-            if (thisOperand.Type == Value::Expression) {
-                thisOperand = EvaluateExpression(state, thisOperand.Expression, seriousErrorFound); // recursive call
-                // check if recursive call found an error in nested expression, want to preserve error message from that
-                if (seriousErrorFound) {
+            auto const &operandDef = thisErlExpression.Operand(OperandNum);
+            if (curve && OperandNum > curve->numDims + 1) {
+                // Unused dummy variables can produce an EDD diagnostic, but do not participate in curve evaluation.
+                if (StackNum == 0 || !(state.dataRuntimeLang->OutputFullEMSTrace || state.dataRuntimeLang->OutputEMSErrors) ||
+                    ReturnValue.Type == Value::Error) {
+                    break;
+                }
+                if (operandDef.Type == Value::Variable) {
+                    auto const &dummy = state.dataRuntimeLang->ErlVariable(operandDef.Variable);
+                    if (!dummy.Value.initialized && dummy.Value.Type != Value::Error) {
+                        WriteTrace(state, StackNum, InstructionNum, uninitializedVariableError(dummy), false);
+                        break;
+                    }
+                }
+                continue;
+            }
+            bool operandErrorIsSerious = false;
+            if (operandDef.Type == Value::Expression) {
+                thisOperand = EvaluateExpression(state, operandDef.Expression, operandErrorIsSerious, StackNum, InstructionNum);
+            } else if (operandDef.Type == Value::Variable) {
+                auto &thisErlVar = state.dataRuntimeLang->ErlVariable(operandDef.Variable);
+                // Trend functions read the history through its registered variable, independently of the current sample.
+                if (OperandNum == 1 && thisErlVar.Value.TrendVariable && op >= ErlFunc::TrendValue && op <= ErlFunc::TrendSum) {
+                    thisOperand = SetErlValueNumber(0.0);
+                    thisOperand.TrendVariable = true;
+                    thisOperand.TrendVarPointer = thisErlVar.Value.TrendVarPointer;
+                    continue;
+                }
+                if (thisErlVar.Value.initialized || thisErlVar.Value.Type == Value::Error) {
+                    thisOperand = thisErlVar.Value;
+                } else {
+                    thisOperand = uninitializedVariableError(thisErlVar);
+                    thisErlVar.Value.SetupInit = false;
+                }
+            } else {
+                thisOperand = operandDef;
+            }
+
+            if (op == ErlFunc::CurveValue) {
+                if (OperandNum == 1 && thisOperand.Type != Value::Error) {
+                    Real64 const index = std::floor(thisOperand.Number);
+                    if (thisOperand.Type == Value::Number && index >= 1 && index <= state.dataCurveManager->curves.size()) {
+                        curve = state.dataCurveManager->curves(static_cast<int>(index));
+                    }
+                    if (!curve) {
+                        thisOperand.Type = Value::Error;
+                        thisOperand.Error = "@CURVEVALUE requires a valid curve or table index.";
+                    } else if (curve->numDims < 1 || curve->numDims >= thisErlExpression.NumOperands) {
+                        thisOperand.Type = Value::Error;
+                        thisOperand.Error = std::format("@CURVEVALUE does not support a curve with {} independent variables.", curve->numDims);
+                    }
+                } else if (thisOperand.Type == Value::Null) {
+                    thisOperand.Type = Value::Error;
+                    thisOperand.Error = std::format("@CURVEVALUE is missing required argument {}.", OperandNum);
+                }
+            }
+
+            if (thisOperand.Type == Value::Error) {
+                if (operandDef.Type == Value::Variable || op == ErlFunc::CurveValue) {
+                    operandErrorIsSerious = runtimeErrorsAreSerious();
+                }
+                if (operandErrorIsSerious || ReturnValue.Type != Value::Error) {
                     ReturnValue.Type = Value::Error;
                     ReturnValue.Error = thisOperand.Error;
+                    ReturnValue.errorSource = thisOperand.errorSource;
                 }
-
-            } else if (thisOperand.Type == Value::Variable) {
-                auto &thisErlVar = state.dataRuntimeLang->ErlVariable(thisOperand.Variable);
-                if (thisErlVar.Value.initialized) { // check that value has been initialized
-                    thisOperand = thisErlVar.Value;
-                } else { // value has never been set
-
-                    ReturnValue.Type = Value::Error;
-                    ReturnValue.Error =
-                        std::format("EvaluateExpression: Variable = '{}' used in expression has not been initialized!", thisErlVar.Name);
-                    // Use SetupInit in BeginEnvrnInitializeRuntimeLanguage for "un-initializing" Erl variables that may have been
-                    // initialized to zero during setup. This can happen since SetupSimulation does not call BeginNewEnvironment.
-                    thisErlVar.Value.SetupInit = false;
-                    if (!state.dataGlobal->DoingSizing && !state.dataGlobal->KickOffSimulation && !state.dataEMSMgr->FinishProcessingUserInput) {
-
-                        // check if this is an arg in CurveValue,
-                        if (thisErlExpression.Operator !=
-                            ErlFunc::CurveValue) { // padding the argument list for CurveValue is too common to fatal on.  only reported to EDD
-                            seriousErrorFound = true;
-                        }
-                    }
+                if (operandErrorIsSerious) {
+                    hasSeriousOperandError = true;
+                    break;
                 }
             }
         }
 
-        if (ReturnValue.Type != Value::Error) {
+        if (ReturnValue.Type == Value::Error) {
+            seriousErrorFound |= hasSeriousOperandError;
+            if (op == ErlFunc::FatalHaltEp) {
+                ReturnValue.Error = std::format("@FatalHaltEp could not evaluate its error code. {}", describeErlError(state, ReturnValue));
+                ReturnValue.errorSource = {};
+                if (StackNum > 0) {
+                    WriteTrace(state, StackNum, InstructionNum, ReturnValue, true);
+                } else {
+                    ShowFatalError(state, ReturnValue.Error);
+                }
+            } else if ((op == ErlFunc::WarnEp || op == ErlFunc::SevereWarnEp) && !hasSeriousOperandError) {
+                auto const message =
+                    std::format("{} could not evaluate its error code. {}", ErlFuncNamesUC[(int)op], describeErlError(state, ReturnValue));
+                if (op == ErlFunc::WarnEp) {
+                    ShowWarningError(state, message);
+                } else {
+                    ShowSevereError(state, message);
+                }
+                ShowContinueErrorTimeStamp(state, "");
+            }
+        } else {
             int thisTrend; // local temporary
             int thisIndex; // local temporary
             int loop;      // local temporary
@@ -1862,7 +1966,7 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
                     if (Operand(2).Number == 0.0) {
                         ReturnValue.Type = Value::Error;
                         ReturnValue.Error = "EvaluateExpression: Divide By Zero in EMS Program!";
-                        if (!state.dataGlobal->DoingSizing && !state.dataGlobal->KickOffSimulation && !state.dataEMSMgr->FinishProcessingUserInput) {
+                        if (runtimeErrorsAreSerious()) {
                             seriousErrorFound = true;
                         }
                     } else {
@@ -1963,7 +2067,7 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
                             std::format("EvaluateExpression: Attempted to raise to power with incompatible numbers: {:.6f} raised to {:.6f}",
                                         Operand(1).Number,
                                         Operand(2).Number);
-                        if (!state.dataGlobal->DoingSizing && !state.dataGlobal->KickOffSimulation && !state.dataEMSMgr->FinishProcessingUserInput) {
+                        if (runtimeErrorsAreSerious()) {
                             seriousErrorFound = true;
                         }
                     } else {
@@ -2034,7 +2138,7 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
                     ReturnValue.Error =
                         std::format("EvaluateExpression: Attempted to calculate exponential value of too large a number: {:.4f}", Operand(1).Number);
                     ReturnValue.Type = Value::Error;
-                    if (!state.dataGlobal->DoingSizing && !state.dataGlobal->KickOffSimulation && !state.dataEMSMgr->FinishProcessingUserInput) {
+                    if (runtimeErrorsAreSerious()) {
                         seriousErrorFound = true;
                     }
                 }
@@ -2047,7 +2151,7 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
                     // throw error,
                     ReturnValue.Type = Value::Error;
                     ReturnValue.Error = std::format("EvaluateExpression: Natural Log of zero or less! ln of value = {:.4f}", Operand(1).Number);
-                    if (!state.dataGlobal->DoingSizing && !state.dataGlobal->KickOffSimulation && !state.dataEMSMgr->FinishProcessingUserInput) {
+                    if (runtimeErrorsAreSerious()) {
                         seriousErrorFound = true;
                     }
                 }
@@ -2359,7 +2463,12 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
                     if (thisIndex >= 1) {
                         if (thisIndex <= state.dataRuntimeLang->TrendVariable(thisTrend).LogDepth) {
                             // calculate average
-                            thisAverage = sum(state.dataRuntimeLang->TrendVariable(thisTrend).TrendValARR({1, thisIndex})) / double(thisIndex);
+                            auto const &thisTrendVar = state.dataRuntimeLang->TrendVariable(thisTrend);
+                            Real64 sumTrendVal = 0.0;
+                            for (int i = 1; i <= thisIndex; ++i) {
+                                sumTrendVal += thisTrendVar.TrendValARR(i);
+                            }
+                            thisAverage = sumTrendVal / double(thisIndex);
                             ReturnValue = SetErlValueNumber(thisAverage, Operand(1));
                         } else {
                             ReturnValue.Type = Value::Error;
@@ -2454,12 +2563,18 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
 
                         if (thisIndex <= state.dataRuntimeLang->TrendVariable(thisTrend).LogDepth) {
                             // closed form solution for slope of linear least squares fit
-                            thisSlope = (sum(state.dataRuntimeLang->TrendVariable(thisTrend).TimeARR({1, thisIndex})) *
-                                             sum(state.dataRuntimeLang->TrendVariable(thisTrend).TrendValARR({1, thisIndex})) -
-                                         thisIndex * sum((state.dataRuntimeLang->TrendVariable(thisTrend).TimeARR({1, thisIndex}) *
-                                                          state.dataRuntimeLang->TrendVariable(thisTrend).TrendValARR({1, thisIndex})))) /
-                                        (pow_2(sum(state.dataRuntimeLang->TrendVariable(thisTrend).TimeARR({1, thisIndex}))) -
-                                         thisIndex * sum(pow(state.dataRuntimeLang->TrendVariable(thisTrend).TimeARR({1, thisIndex}), 2)));
+                            auto &thisTrendVar = state.dataRuntimeLang->TrendVariable(thisTrend);
+                            Real64 sumTime = 0.0;
+                            Real64 sumTrendVal = 0.0;
+                            Real64 sumTimeSq = 0.0;
+                            Real64 dotTimeTrendVal = 0.0;
+                            for (int i = 1; i <= thisIndex; ++i) {
+                                sumTime += thisTrendVar.TimeARR(i);
+                                sumTrendVal += thisTrendVar.TrendValARR(i);
+                                sumTimeSq += pow_2(thisTrendVar.TimeARR(i));
+                                dotTimeTrendVal += thisTrendVar.TimeARR(i) * thisTrendVar.TrendValARR(i);
+                            }
+                            thisSlope = (sumTime * sumTrendVal - thisIndex * dotTimeTrendVal) / (pow_2(sumTime) - thisIndex * sumTimeSq);
                             ReturnValue = SetErlValueNumber(thisSlope, Operand(1)); // rate of change per hour
                         } else {
                             ReturnValue.Type = Value::Error;
@@ -2483,8 +2598,12 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
                     thisIndex = std::floor(Operand(2).Number);
                     if (thisIndex >= 1) {
                         if (thisIndex <= state.dataRuntimeLang->TrendVariable(thisTrend).LogDepth) {
-                            ReturnValue =
-                                SetErlValueNumber(sum(state.dataRuntimeLang->TrendVariable(thisTrend).TrendValARR({1, thisIndex})), Operand(1));
+                            auto const &thisTrendVar = state.dataRuntimeLang->TrendVariable(thisTrend);
+                            Real64 sumTrendVal = 0.0;
+                            for (int i = 1; i <= thisIndex; ++i) {
+                                sumTrendVal += thisTrendVar.TrendValARR(i);
+                            }
+                            ReturnValue = SetErlValueNumber(sumTrendVal, Operand(1));
                         } else {
                             ReturnValue.Type = Value::Error;
                             ReturnValue.Error = "Built-in trend function called with index larger than what is being logged";
@@ -2500,83 +2619,23 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
                 break;
 
             case ErlFunc::CurveValue:
-                if (Operand(3).Type == Value::Null && Operand(4).Type == Value::Null && Operand(5).Type == Value::Null &&
-                    Operand(6).Type == Value::Null) {
-                    ReturnValue =
-                        SetErlValueNumber(CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number)); // curve index | X value | Y
-                                                                                                                // value, 2nd independent | Z
-                                                                                                                // Value, 3rd independent | 4th
-                                                                                                                // independent | 5th independent
-                } else if (Operand(4).Type == Value::Null && Operand(5).Type == Value::Null && Operand(6).Type == Value::Null) {
-                    Real64 curveVal = 0.0;
-                    switch (state.dataCurveManager->curves(std::floor(Operand(1).Number))->numDims) {
-                    case 1:
-                        curveVal = CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number);
-                        break;
-                    case 2:
-                        curveVal = CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number, Operand(3).Number);
-                        break;
-                    }
-                    ReturnValue = SetErlValueNumber(curveVal);
-                } else if (Operand(5).Type == Value::Null && Operand(6).Type == Value::Null) {
-                    Real64 curveVal = 0.0;
-                    switch (state.dataCurveManager->curves(std::floor(Operand(1).Number))->numDims) {
-                    case 1:
-                        curveVal = CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number);
-                        break;
-                    case 2:
-                        curveVal = CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number, Operand(3).Number);
-                        break;
-                    case 3:
-                        curveVal = CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number, Operand(3).Number, Operand(4).Number);
-                        break;
-                    }
-                    ReturnValue = SetErlValueNumber(curveVal);
-                } else if (Operand(6).Type == Value::Null) {
-                    Real64 curveVal = 0.0;
-                    switch (state.dataCurveManager->curves(std::floor(Operand(1).Number))->numDims) {
-                    case 1:
-                        curveVal = CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number);
-                        break;
-                    case 2:
-                        curveVal = CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number, Operand(3).Number);
-                        break;
-                    case 3:
-                        curveVal = CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number, Operand(3).Number, Operand(4).Number);
-                        break;
-                    case 4:
-                        curveVal = CurveValue(
-                            state, std::floor(Operand(1).Number), Operand(2).Number, Operand(3).Number, Operand(4).Number, Operand(5).Number);
-                        break;
-                    }
-                    ReturnValue = SetErlValueNumber(curveVal);
-                } else {
-                    Real64 curveVal = 0.0;
-                    switch (state.dataCurveManager->curves(std::floor(Operand(1).Number))->numDims) {
-                    case 1:
-                        curveVal = CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number);
-                        break;
-                    case 2:
-                        curveVal = CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number, Operand(3).Number);
-                        break;
-                    case 3:
-                        curveVal = CurveValue(state, std::floor(Operand(1).Number), Operand(2).Number, Operand(3).Number, Operand(4).Number);
-                        break;
-                    case 4:
-                        curveVal = CurveValue(
-                            state, std::floor(Operand(1).Number), Operand(2).Number, Operand(3).Number, Operand(4).Number, Operand(5).Number);
-                        break;
-                    case 5:
-                        curveVal = CurveValue(state,
-                                              std::floor(Operand(1).Number),
-                                              Operand(2).Number,
-                                              Operand(3).Number,
-                                              Operand(4).Number,
-                                              Operand(5).Number,
-                                              Operand(6).Number);
-                        break;
-                    }
-                    ReturnValue = SetErlValueNumber(curveVal);
+                switch (curve->numDims) {
+                case 1:
+                    ReturnValue = SetErlValueNumber(curve->value(state, Operand(2).Number));
+                    break;
+                case 2:
+                    ReturnValue = SetErlValueNumber(curve->value(state, Operand(2).Number, Operand(3).Number));
+                    break;
+                case 3:
+                    ReturnValue = SetErlValueNumber(curve->value(state, Operand(2).Number, Operand(3).Number, Operand(4).Number));
+                    break;
+                case 4:
+                    ReturnValue = SetErlValueNumber(curve->value(state, Operand(2).Number, Operand(3).Number, Operand(4).Number, Operand(5).Number));
+                    break;
+                case 5:
+                    ReturnValue = SetErlValueNumber(
+                        curve->value(state, Operand(2).Number, Operand(3).Number, Operand(4).Number, Operand(5).Number, Operand(6).Number));
+                    break;
                 }
                 break;
 
@@ -2741,7 +2800,6 @@ ErlValueType EvaluateExpression(EnergyPlusData &state, int const ExpressionNum, 
             } break;
             } // switch (FunctionCode)
         }
-        Operand.deallocate();
     }
 
     return ReturnValue;
@@ -2910,8 +2968,7 @@ void GetRuntimeLanguageUserInput(EnergyPlusData &state)
                                                                              lAlphaFieldBlanks,
                                                                              cAlphaFieldNames,
                                                                              cNumericFieldNames);
-                } else if (GlobalNum > state.dataRuntimeLang->NumUserGlobalVariables &&
-                           GlobalNum <= state.dataRuntimeLang->NumUserGlobalVariables + state.dataRuntimeLang->NumExternalInterfaceGlobalVariables) {
+                } else if (GlobalNum <= state.dataRuntimeLang->NumUserGlobalVariables + state.dataRuntimeLang->NumExternalInterfaceGlobalVariables) {
                     cCurrentModuleObject = "ExternalInterface:Variable";
                     state.dataInputProcessing->inputProcessor->getObjectItem(state,
                                                                              cCurrentModuleObject,
@@ -2925,8 +2982,7 @@ void GetRuntimeLanguageUserInput(EnergyPlusData &state)
                                                                              lAlphaFieldBlanks,
                                                                              cAlphaFieldNames,
                                                                              cNumericFieldNames);
-                } else if (GlobalNum > state.dataRuntimeLang->NumUserGlobalVariables + state.dataRuntimeLang->NumExternalInterfaceGlobalVariables &&
-                           GlobalNum <= state.dataRuntimeLang->NumUserGlobalVariables + state.dataRuntimeLang->NumExternalInterfaceGlobalVariables +
+                } else if (GlobalNum <= state.dataRuntimeLang->NumUserGlobalVariables + state.dataRuntimeLang->NumExternalInterfaceGlobalVariables +
                                             state.dataRuntimeLang->NumExternalInterfaceFunctionalMockupUnitImportGlobalVariables) {
                     cCurrentModuleObject = "ExternalInterface:FunctionalMockupUnitImport:To:Variable";
                     state.dataInputProcessing->inputProcessor->getObjectItem(state,
@@ -2943,9 +2999,7 @@ void GetRuntimeLanguageUserInput(EnergyPlusData &state)
                                                                              cAlphaFieldNames,
                                                                              cNumericFieldNames);
 
-                } else if (GlobalNum > state.dataRuntimeLang->NumUserGlobalVariables + state.dataRuntimeLang->NumExternalInterfaceGlobalVariables +
-                                           state.dataRuntimeLang->NumExternalInterfaceFunctionalMockupUnitImportGlobalVariables &&
-                           GlobalNum <= state.dataRuntimeLang->NumUserGlobalVariables + state.dataRuntimeLang->NumExternalInterfaceGlobalVariables +
+                } else if (GlobalNum <= state.dataRuntimeLang->NumUserGlobalVariables + state.dataRuntimeLang->NumExternalInterfaceGlobalVariables +
                                             state.dataRuntimeLang->NumExternalInterfaceFunctionalMockupUnitImportGlobalVariables +
                                             state.dataRuntimeLang->NumExternalInterfaceFunctionalMockupUnitExportGlobalVariables) {
                     cCurrentModuleObject = "ExternalInterface:FunctionalMockupUnitExport:To:Variable";
@@ -2998,7 +3052,6 @@ void GetRuntimeLanguageUserInput(EnergyPlusData &state)
                                 // This object requires an initial value.
                                 ExternalInterfaceInitializeErlVariable(state, VariableNum, SetErlValueNumber(rNumericArgs(1)), false);
                             } else {
-                                state.dataRuntimeLang->ErlVariable(VariableNum).SetByGlobalVariable = true;
                             }
                         }
                     }
@@ -3163,7 +3216,9 @@ void GetRuntimeLanguageUserInput(EnergyPlusData &state)
                 if (NumAlphas > 1) {
                     state.dataRuntimeLang->ErlStack(StackNum).Line.allocate(NumAlphas - 1);
                     state.dataRuntimeLang->ErlStack(StackNum).NumLines = NumAlphas - 1;
-                    state.dataRuntimeLang->ErlStack(StackNum).Line({1, NumAlphas - 1}) = cAlphaArgs({2, NumAlphas}); // note array assignment
+                    for (int i = 1; i <= NumAlphas - 1; ++i) { // note array assignment
+                        state.dataRuntimeLang->ErlStack(StackNum).Line(i) = cAlphaArgs(i + 1);
+                    }
                 }
 
             } // ProgramNum
@@ -3199,7 +3254,9 @@ void GetRuntimeLanguageUserInput(EnergyPlusData &state)
                 if (NumAlphas > 1) {
                     state.dataRuntimeLang->ErlStack(StackNum).Line.allocate(NumAlphas - 1);
                     state.dataRuntimeLang->ErlStack(StackNum).NumLines = NumAlphas - 1;
-                    state.dataRuntimeLang->ErlStack(StackNum).Line({1, NumAlphas - 1}) = cAlphaArgs({2, NumAlphas}); // note array assignment
+                    for (int i = 1; i <= NumAlphas - 1; ++i) { // note array assignment
+                        state.dataRuntimeLang->ErlStack(StackNum).Line(i) = cAlphaArgs(i + 1);
+                    }
                 }
             }
         }
@@ -3772,8 +3829,13 @@ ErlValueType SetErlValueNumber(Real64 const Number, ObjexxFCL::Optional<ErlValue
 
     ErlValueType newValue;
 
-    if (present(OrigValue)) { // preserve other parts of structure and only updated Value%Number
+    if (present(OrigValue)) { // Preserve metadata such as the trend variable index.
         newValue = OrigValue;
+        if (newValue.Type == Value::Error) {
+            newValue.Type = Value::Number;
+            newValue.Error.clear();
+            newValue.errorSource = {};
+        }
         newValue.Number = Number;
     } else {
         newValue.Type = Value::Number;
@@ -3784,52 +3846,7 @@ ErlValueType SetErlValueNumber(Real64 const Number, ObjexxFCL::Optional<ErlValue
     return newValue;
 }
 
-ErlValueType StringValue(std::string const &String)
-{
-    // FUNCTION INFORMATION:
-    //       AUTHOR         P. Ellis
-    //       DATE WRITTEN   unknown
-    //       MODIFIED       na
-    //       RE-ENGINEERED  na
-
-    // PURPOSE OF THIS FUNCTION:
-    // convert string to Erl Value structure
-
-    // METHODOLOGY EMPLOYED:
-    // <description>
-
-    // REFERENCES:
-    // na
-
-    // USE STATEMENTS:
-    // na
-
-    // Return value
-    ErlValueType Value;
-
-    // Locals
-    // FUNCTION ARGUMENT DEFINITIONS:
-    // na
-
-    // FUNCTION PARAMETER DEFINITIONS:
-    // na
-
-    // INTERFACE BLOCK SPECIFICATIONS:
-    // na
-
-    // DERIVED TYPE DEFINITIONS:
-    // na
-
-    // FUNCTION LOCAL VARIABLE DECLARATIONS:
-    // na
-
-    Value.Type = Value::String;
-    Value.String = String;
-
-    return Value;
-}
-
-std::string ValueToString(ErlValueType const &Value)
+std::string ValueToString(EnergyPlusData const &state, ErlValueType const &Value)
 {
     // FUNCTION INFORMATION:
     //       AUTHOR         P. Ellis
@@ -3869,16 +3886,8 @@ std::string ValueToString(ErlValueType const &Value)
         }
         break;
 
-    case Value::String:
-        String = Value.String;
-        break;
-
-    case Value::Array:
-        // TBD
-        break;
-
     case Value::Error:
-        String = " *** Error: " + Value.Error + " *** ";
+        String = " *** Error: " + describeErlError(state, Value) + " *** ";
         break;
 
     default:

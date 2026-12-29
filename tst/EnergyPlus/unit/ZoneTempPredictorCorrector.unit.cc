@@ -55,6 +55,7 @@
 // EnergyPlus Headers
 #include <AirflowNetwork/Solver.hpp>
 #include <EnergyPlus/Data/EnergyPlusData.hh>
+#include <EnergyPlus/DataDefineEquip.hh>
 #include <EnergyPlus/DataEnvironment.hh>
 #include <EnergyPlus/DataHVACGlobals.hh>
 #include <EnergyPlus/DataHeatBalFanSys.hh>
@@ -297,6 +298,7 @@ TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_ReportingTest)
         "  Core_top Thermostat,     !- Name",
         "  Core_top,                !- Zone or ZoneList Name",
         "  Single Heating Control Type Sched,  !- Control Type Schedule Name",
+        "  ,                        !- Temperature Difference Between Cutout And Setpoint",
         "  ThermostatSetpoint:SingleHeating,  !- Control 1 Object Type",
         "  Core_top HeatSPSched;    !- Control 1 Name",
         " ",
@@ -371,6 +373,7 @@ TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_ReportingTest)
         "  Core_middle Thermostat,  !- Name",
         "  Core_middle,             !- Zone or ZoneList Name",
         "  Single Cooling Control Type Sched,  !- Control Type Schedule Name",
+        "  ,                        !- Temperature Difference Between Cutout And Setpoint",
         "  ThermostatSetpoint:SingleCooling,  !- Control 1 Object Type",
         "  Core_middle CoolSPSched; !- Control 1 Name",
         " ",
@@ -411,6 +414,7 @@ TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_ReportingTest)
         "  Core_basement Thermostat,  !- Name",
         "  Core_basement,             !- Zone or ZoneList Name",
         "  Single Cooling Heating Control Type Sched,  !- Control Type Schedule Name",
+        "  ,                          !- Temperature Difference Between Cutout And Setpoint",
         "  ThermostatSetpoint:SingleHeatingOrCooling,  !- Control 1 Object Type",
         "  Core_basement CoolHeatSPSched; !- Control 1 Name",
         " ",
@@ -444,6 +448,7 @@ TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_ReportingTest)
         "  Core_bottom Thermostat,  !- Name",
         "  Core_bottom,             !- Zone or ZoneList Name",
         "  Dual Zone Control Type Sched,  !- Control Type Schedule Name",
+        "  ,                        !- Temperature Difference Between Cutout And Setpoint",
         "  ThermostatSetpoint:DualSetpoint,  !- Control 1 Object Type",
         "  Core_bottom DualSPSched; !- Control 1 Name",
         " ",
@@ -729,6 +734,7 @@ TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_AdaptiveThermostat)
         "  Core_top Thermostat,                   !- Name",
         "  Core_top,                              !- Zone or ZoneList Name",
         "  Single Cooling Control Type Sched,     !- Control Type Schedule Name",
+        "  ,                                      !- Temperature Difference Between Cutout And Setpoint",
         "  ThermostatSetpoint:SingleCooling,      !- Control 1 Object Type",
         "  Core_top CoolSPSched;                  !- Control 1 Name",
         " ",
@@ -743,6 +749,7 @@ TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_AdaptiveThermostat)
         "  Core_middle Thermostat,                !- Name",
         "  Core_middle,                           !- Zone or ZoneList Name",
         "  Single Cooling Control Type Sched,     !- Control Type Schedule Name",
+        "  ,                                      !- Temperature Difference Between Cutout And Setpoint",
         "  ThermostatSetpoint:SingleCooling,      !- Control 1 Object Type",
         "  Core_middle CoolSPSched;               !- Control 1 Name",
         " ",
@@ -757,6 +764,7 @@ TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_AdaptiveThermostat)
         "  Core_basement Thermostat,                   !- Name",
         "  Core_basement,                              !- Zone or ZoneList Name",
         "  Single Cooling Heating Control Type Sched,  !- Control Type Schedule Name",
+        "  ,                                           !- Temperature Difference Between Cutout And Setpoint",
         "  ThermostatSetpoint:SingleHeatingOrCooling,  !- Control 1 Object Type",
         "  Core_basement CoolHeatSPSched;              !- Control 1 Name",
         " ",
@@ -771,6 +779,7 @@ TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_AdaptiveThermostat)
         "  Core_bottom Thermostat,                !- Name",
         "  Core_bottom,                           !- Zone or ZoneList Name",
         "  Dual Zone Control Type Sched,          !- Control Type Schedule Name",
+        "  ,                                      !- Temperature Difference Between Cutout And Setpoint",
         "  ThermostatSetpoint:DualSetpoint,       !- Control 1 Object Type",
         "  Core_bottom DualSPSched;               !- Control 1 Name",
         " ",
@@ -1117,6 +1126,123 @@ TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_calcZoneOrSpaceSums_SurfCon
     EXPECT_NEAR(7328.768356, thisZoneHB.SumSysMCpT, 0.0001);
 }
 
+TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_SpaceConvectiveGainReports)
+{
+    state->init_state(*state);
+    state->dataHeatBal->Zone.allocate(1);
+    auto &zone = state->dataHeatBal->Zone(1);
+    state->dataHeatBal->space.allocate(2);
+    state->dataHeatBal->spaceIntGainDevices.allocate(2);
+    state->dataHeatBalFanSys->SumConvHTRadSys.dimension(1, 0.0);
+    state->dataHeatBalFanSys->SumConvPool.dimension(1, 0.0);
+
+    for (int spaceNum : {1, 2}) {
+        zone.spaceIndexes.push_back(spaceNum);
+        auto &gains = state->dataHeatBal->spaceIntGainDevices(spaceNum);
+        gains.numberOfDevices = 1;
+        gains.device.allocate(1);
+    }
+    auto &eastDevice = state->dataHeatBal->spaceIntGainDevices(1).device(1);
+    auto &westDevice = state->dataHeatBal->spaceIntGainDevices(2).device(1);
+    eastDevice.ConvectGainRate = 150.0;
+    westDevice.ConvectGainRate = 450.0;
+    westDevice.ReturnAirConvGainRate = 40.0;
+
+    ZoneHeatBalanceData zoneHB;
+    SpaceHeatBalanceData eastHB, westHB;
+    AirReportVars zoneReport, eastReport, westReport;
+    for (bool redirectReturnAir : {false, true}) {
+        zone.NoHeatToReturnAir = redirectReturnAir;
+        CalcZoneComponentLoadSums(*state, 1, &zoneHB, zoneReport);
+        CalcZoneComponentLoadSums(*state, 1, &eastHB, eastReport, 1);
+        CalcZoneComponentLoadSums(*state, 1, &westHB, westReport, 2);
+        EXPECT_DOUBLE_EQ(150.0, eastReport.SumIntGains);
+        EXPECT_DOUBLE_EQ(redirectReturnAir ? 490.0 : 450.0, westReport.SumIntGains);
+        EXPECT_DOUBLE_EQ(eastReport.SumIntGains + westReport.SumIntGains, zoneReport.SumIntGains);
+    }
+}
+
+TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_SpaceSystemAirTransferReport)
+{
+    state->init_state(*state);
+    state->dataHeatBal->Zone.allocate(1);
+    auto &zone = state->dataHeatBal->Zone(1);
+    zone.IsControlled = true;
+    zone.Multiplier = 2;
+    state->dataHeatBalFanSys->SumConvHTRadSys.dimension(1, 0.0);
+    state->dataHeatBalFanSys->SumConvPool.dimension(1, 0.0);
+    state->dataHeatBal->space.allocate(2);
+    state->dataHeatBal->spaceIntGainDevices.allocate(2);
+    zone.spaceIndexes.push_back(1);
+    zone.spaceIndexes.push_back(2);
+    state->dataHeatBal->space(1).fracZoneVolume = 0.25;
+    state->dataHeatBal->space(2).fracZoneVolume = 0.75;
+
+    state->dataZoneEquip->ZoneEquipConfig.allocate(1);
+    auto &zoneConfig = state->dataZoneEquip->ZoneEquipConfig(1);
+    zoneConfig.NumInletNodes = 1;
+    zoneConfig.InletNode.dimension(1, 1);
+    zoneConfig.InletNodeADUNum.dimension(1, 1);
+    state->dataZoneEquip->spaceEquipConfig.allocate(2);
+    auto &spaceConfig = state->dataZoneEquip->spaceEquipConfig(1);
+    spaceConfig.NumInletNodes = 1;
+    spaceConfig.InletNode.dimension(1, 2);
+    state->dataLoopNodes->Node.allocate(2);
+    auto &zoneInlet = state->dataLoopNodes->Node(1);
+    zoneInlet.MassFlowRate = 2.0;
+    zoneInlet.Temp = 30.0;
+    auto &spaceInlet = state->dataLoopNodes->Node(2);
+    spaceInlet.MassFlowRate = 0.4;
+    spaceInlet.Temp = 15.0;
+    state->dataDefineEquipment->AirDistUnit.allocate(1);
+    auto &adu = state->dataDefineEquipment->AirDistUnit(1);
+    adu.OutletNodeNum = 1;
+
+    ZoneHeatBalanceData zoneHB;
+    SpaceHeatBalanceData spaceHB;
+    zoneHB.MAT = 20.0;
+    spaceHB.MAT = 22.0;
+    spaceHB.airHumRat = zoneHB.airHumRat;
+    Real64 const cp = Psychrometrics::PsyCpAirFnW(zoneHB.airHumRat);
+    AirReportVars zoneReport, spaceReport;
+    CalcZoneComponentLoadSums(*state, 1, &zoneHB, zoneReport);
+    EXPECT_NEAR(2.0 * cp * 10.0, zoneReport.SumMCpDTsystem, 1.0e-8);
+    EXPECT_NEAR(2.0 * cp * 10.0, adu.HeatRate, 1.0e-8);
+
+    // A space without its own supply receives its volume fraction of the zone flow at the zone inlet temperature.
+    CalcZoneComponentLoadSums(*state, 1, &spaceHB, spaceReport, 1);
+    EXPECT_NEAR(0.25 * cp * 8.0, spaceReport.SumMCpDTsystem, 1.0e-8);
+    EXPECT_NEAR(2.0 * cp * 10.0, adu.HeatRate, 1.0e-8);
+
+    // A dedicated inlet supplies this space directly, even when its air is cooler than the space.
+    spaceConfig.IsControlled = true;
+    CalcZoneComponentLoadSums(*state, 1, &spaceHB, spaceReport, 1);
+    EXPECT_NEAR(0.2 * cp * (-7.0), spaceReport.SumMCpDTsystem, 1.0e-8);
+    spaceInlet.MassFlowRate = 0.0;
+    CalcZoneComponentLoadSums(*state, 1, &spaceHB, spaceReport, 1);
+    EXPECT_DOUBLE_EQ(0.0, spaceReport.SumMCpDTsystem);
+}
+
+TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_ThirdOrderComponentLoadStorageTest)
+{
+    state->init_state(*state);
+
+    state->dataHeatBal->Zone.allocate(1);
+    state->dataHeatBalFanSys->SumConvHTRadSys.dimension(1, 0.0);
+    state->dataHeatBalFanSys->SumConvPool.dimension(1, 0.0);
+
+    ZoneTempPredictorCorrector::ZoneHeatBalanceData zoneHB;
+    zoneHB.AirPowerCap = 100.0;
+    zoneHB.MAT = 23.0;
+    zoneHB.ZTM = {20.0, 19.0, 18.0, 0.0};
+
+    state->dataHeatBal->ZoneAirSolutionAlgo = DataHeatBalance::SolutionAlgo::ThirdOrder;
+    DataHeatBalance::AirReportVars airReport;
+    CalcZoneComponentLoadSums(*state, 1, &zoneHB, airReport);
+
+    EXPECT_NEAR(1400.0 / 3.0, airReport.CzdTdt, 1.0e-10);
+}
+
 TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_EMSOverrideSetpointTest)
 {
     // AUTHOR: L. Gu, FSEC
@@ -1182,6 +1308,7 @@ TEST_F(EnergyPlusFixture, ZoneTempPredictorCorrector_WrongControlTypeSchedule)
         "  Zone1 Thermostat,                       !- Name",
         "  Zone1,                                  !- Zone or ZoneList Name",
         "  Single HEATING Control Type Sched,      !- Control Type Schedule Name",
+        "  ,                                       !- Temperature Difference Between Cutout And Setpoint",
         "  ThermostatSetpoint:SingleCooling,       !- Control 1 Object Type",
         "  Thermostat Setpoint Single Cooling;     !- Control 1 Name",
 
@@ -2087,6 +2214,7 @@ TEST_F(EnergyPlusFixture, GetZoneAirSetPoints_Test)
         " TheZone Thermostat,",
         " TheZone,",
         " ZONE CONTROL TYPE SCHED,"
+        " ,",
         " ThermostatSetpoint:SingleHeating,",
         " SingleHeatingSetpoints,",
         " ThermostatSetpoint:SingleCooling,",
@@ -2100,6 +2228,7 @@ TEST_F(EnergyPlusFixture, GetZoneAirSetPoints_Test)
         " AnotherZone Thermostat,",
         " AnotherZone,",
         " ZONE CONTROL TYPE SCHED,",
+        " ,",
         " ThermostatSetpoint:SingleHeating,",
         " ThisIsInvalid;" // This is an error because this ThermostatSetpoint:SingleHeating object does NOT exist (cause of defect)
         " ",
@@ -2134,6 +2263,57 @@ TEST_F(EnergyPlusFixture, GetZoneAirSetPoints_Test)
     EXPECT_TRUE(compare_err_stream_substring("ZoneControl:Thermostat = ANOTHERZONE THERMOSTAT, control name = THISISINVALID was not found in "
                                              "ThermostatSetpoint object type = ThermostatSetpoint:SingleHeating.",
                                              true));
+}
+
+TEST_F(EnergyPlusFixture, GetZoneAirSetPoints_CutoutDifferentialIgnoredForSingleHeatingOrCooling)
+{
+    std::string const idf_objects = delimited_string({
+        "ScheduleTypeLimits,",
+        "  Control Type,",
+        "  0,",
+        "  4,",
+        "  Discrete;",
+        "",
+        "Schedule:Constant,",
+        "  Zone Control Type Schedule,",
+        "  Control Type,",
+        "  3;",
+        "",
+        "Schedule:Constant,",
+        "  Setpoint Schedule,",
+        "  ,",
+        "  22.0;",
+        "",
+        "ThermostatSetpoint:SingleHeatingOrCooling,",
+        "  Combined Setpoint,",
+        "  Setpoint Schedule;",
+        "",
+        "ZoneControl:Thermostat,",
+        "  Zone Thermostat,",
+        "  Zone,",
+        "  Zone Control Type Schedule,",
+        "  1.0,",
+        "  ThermostatSetpoint:SingleHeatingOrCooling,",
+        "  Combined Setpoint;",
+        "",
+        "Zone,",
+        "  Zone,",
+        "  0, 0, 0, 0,",
+        "  1,",
+        "  1;",
+    });
+
+    ASSERT_TRUE(process_idf(idf_objects));
+    state->init_state(*state);
+
+    bool errorsFound = false;
+    GetZoneData(*state, errorsFound);
+    ASSERT_FALSE(errorsFound);
+
+    GetZoneAirSetPoints(*state);
+
+    EXPECT_TRUE(compare_err_stream_substring(
+        "Temperature Difference Between Cutout And Setpoint will not be applied to ThermostatSetpoint:SingleHeatingOrCooling.", true));
 }
 
 TEST_F(EnergyPlusFixture, GetZoneAirSetPoints_ITEApproachTempWarning)
@@ -2179,6 +2359,7 @@ TEST_F(EnergyPlusFixture, GetZoneAirSetPoints_ITEApproachTempWarning)
         " East Zone Thermostat,",
         " East Zone,",
         " ZONE CONTROL TYPE SCHED,",
+        " ,",
         " ThermostatSetpoint:DualSetpoint,",
         " DualSetpoints;",
         " ",
@@ -2250,6 +2431,7 @@ TEST_F(EnergyPlusFixture, GetZoneAirSetPoints_ITEApproachTempNoWarningForInactiv
         "  East Zone Thermostat,   !- Name",
         "  East Zone,              !- Zone or ZoneList or Space or SpaceList Name",
         "  Zone Control Type Sched,!- Control Type Schedule Name",
+        "  ,                       !- Temperature Difference Between Cutout And Setpoint",
         "  ThermostatSetpoint:SingleHeating, !- Control 1 Object Type",
         "  Heating Only Setpoint,  !- Control 1 Name",
         "  ThermostatSetpoint:DualSetpoint, !- Control 2 Object Type",

@@ -763,6 +763,7 @@ TEST_F(EnergyPlusFixture, Beam_sizeandSimulateOneZone)
                           "    Zone One Thermostat,  !- Name",
                           "    Zone One,      !- Zone or ZoneList Name",
                           "    Dual Zone Control Type Sched,  !- Control Type Schedule Name",
+                          "    ,                      !- Temperature Difference Between Cutout And Setpoint",
                           "    ThermostatSetpoint:DualSetpoint,  !- Control 1 Object Type",
                           "    Zone One DualSPSched;  !- Control 1 Name",
 
@@ -1838,6 +1839,34 @@ TEST_F(EnergyPlusFixture, Beam_sizeandSimulateOneZone)
     // EXPECT_NEAR( state->dataLoopNodes->Node( 39 ).MassFlowRate, 0.10040605035467959, 0.00001 );
 
     EXPECT_NEAR(NonAirSysOutput, 4667.5787189210605, 0.1);
+
+    // On a locked plant pass the previous mode's water flow can persist after the zone load reverses.
+    PlantUtilities::SetAllFlowLocks(*state, DataPlant::FlowLock::Locked);
+    auto &nodes = state->dataLoopNodes->Node;
+    auto &demand = state->dataZoneEnergyDemand->ZoneSysEnergyDemand(1);
+    auto &beam = *state->dataDefineEquipment->AirDistUnit(1).airTerminalPtr;
+
+    demand.RemainingOutputRequired = demand.RemainingOutputReqToCoolSP = -5000.0;
+    demand.RemainingOutputReqToHeatSP = -6000.0;
+    nodes(14).MassFlowRate = 0.0;
+    nodes(38).MassFlowRate = 0.05;
+    beam.simulate(*state, false, NonAirSysOutput);
+
+    EXPECT_DOUBLE_EQ(0.0, NonAirSysOutput);
+    EXPECT_DOUBLE_EQ(0.0, nodes(38).MassFlowRateRequest);
+    EXPECT_DOUBLE_EQ(0.05, nodes(39).MassFlowRate);
+    EXPECT_DOUBLE_EQ(nodes(38).Temp, nodes(39).Temp);
+
+    demand.RemainingOutputRequired = demand.RemainingOutputReqToHeatSP = 5000.0;
+    demand.RemainingOutputReqToCoolSP = 6000.0;
+    nodes(14).MassFlowRate = 0.05;
+    nodes(38).MassFlowRate = 0.0;
+    beam.simulate(*state, false, NonAirSysOutput);
+
+    EXPECT_DOUBLE_EQ(0.0, NonAirSysOutput);
+    EXPECT_DOUBLE_EQ(0.0, nodes(14).MassFlowRateRequest);
+    EXPECT_DOUBLE_EQ(0.05, nodes(15).MassFlowRate);
+    EXPECT_DOUBLE_EQ(nodes(14).Temp, nodes(15).Temp);
 }
 
 TEST_F(EnergyPlusFixture, Beam_fatalWhenSysSizingOff)
@@ -2334,6 +2363,7 @@ TEST_F(EnergyPlusFixture, Beam_fatalWhenSysSizingOff)
                           "    Zone One Thermostat,  !- Name",
                           "    Zone One,      !- Zone or ZoneList Name",
                           "    Dual Zone Control Type Sched,  !- Control Type Schedule Name",
+                          "    ,                      !- Temperature Difference Between Cutout And Setpoint",
                           "    ThermostatSetpoint:DualSetpoint,  !- Control 1 Object Type",
                           "    Zone One DualSPSched;  !- Control 1 Name",
 
@@ -3823,6 +3853,7 @@ TEST_F(EnergyPlusFixture, Beam_sizeandSimulateHighOA)
                           "    Zone One Thermostat,  !- Name",
                           "    Zone One,      !- Zone or ZoneList Name",
                           "    Dual Zone Control Type Sched,  !- Control Type Schedule Name",
+                          "    ,                      !- Temperature Difference Between Cutout And Setpoint",
                           "    ThermostatSetpoint:DualSetpoint,  !- Control 1 Object Type",
                           "    Zone One DualSPSched;  !- Control 1 Name",
 

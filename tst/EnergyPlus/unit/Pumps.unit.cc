@@ -60,6 +60,7 @@
 #include <EnergyPlus/Plant/DataPlant.hh>
 #include <EnergyPlus/PlantUtilities.hh>
 #include <EnergyPlus/Pumps.hh>
+#include <EnergyPlus/ScheduleManager.hh>
 #include <EnergyPlus/SizingManager.hh>
 
 namespace EnergyPlus {
@@ -295,7 +296,7 @@ TEST_F(EnergyPlusFixture, VariableSpeedPumpSizingMinVolFlowRate)
         "PowerPerFlowPerPressure, !- Design Power Sizing Method",
         ",                        !- Design Electric Power per Unit Flow Rate",
         "1.3,                     !- Design Shaft Power per Unit Flow Rate per Unit Head",
-        "0.3,                     !- Design Minimum Flow Rate Sizing Factor",
+        "0.3,                     !- Design Minimum Flow Rate Fraction",
         "Pump Energy;             !- End-Use Subcategory",
 
     });
@@ -341,7 +342,7 @@ TEST_F(EnergyPlusFixture, VariableSpeedPumpSizingPowerPerPressureTest)
         "PowerPerFlowPerPressure, !- Design Power Sizing Method",
         ",                        !- Design Electric Power per Unit Flow Rate",
         "1.3,                     !- Design Shaft Power per Unit Flow Rate per Unit Head",
-        ";                        !- Design Minimum Flow Rate Sizing Factor",
+        ";                        !- Design Minimum Flow Rate Fraction",
 
     });
 
@@ -384,7 +385,7 @@ TEST_F(EnergyPlusFixture, VariableSpeedPumpSizingPowerDefault)
         ",                        !- Design Power Sizing Method",
         ",                        !- Design Electric Power per Unit Flow Rate",
         ",                        !- Design Shaft Power per Unit Flow Rate per Unit Head",
-        ";                        !- Design Minimum Flow Rate Sizing Factor",
+        ";                        !- Design Minimum Flow Rate Fraction",
     });
 
     ASSERT_TRUE(process_idf(idf_objects));
@@ -426,7 +427,7 @@ TEST_F(EnergyPlusFixture, VariableSpeedPumpSizingPower22W_per_GPM)
         "PowerPerFlow,            !- Design Power Sizing Method",
         ",                        !- Design Electric Power per Unit Flow Rate",
         ",                        !- Design Shaft Power per Unit Flow Rate per Unit Head",
-        "0.0;                     !- Design Minimum Flow Rate Sizing Factor",
+        "0.0;                     !- Design Minimum Flow Rate Fraction",
     });
     ASSERT_TRUE(process_idf(idf_objects));
     state->init_state(*state);
@@ -805,6 +806,42 @@ TEST_F(EnergyPlusFixture, HeaderedVariableSpeedPumpEMSPressureTest)
     EXPECT_NEAR(state->dataPumps->PumpEquip(1).Power, 0.1563, 0.0001);
 
     EXPECT_EQ(state->dataErrTracking->NumRecurringErrors, 0);
+}
+
+TEST_F(EnergyPlusFixture, VariableSpeedPump_OperatingMinimumMustFitAvailableFlow)
+{
+    state->dataPumps->PumpEquip.allocate(1);
+    state->dataLoopNodes->Node.allocate(2);
+    auto &pump = state->dataPumps->PumpEquip(1);
+    pump.pumpType = Pumps::PumpType::VarSpeed;
+    pump.PumpControl = Pumps::PumpControlType::Continuous;
+    pump.InletNodeNum = 1;
+    pump.OutletNodeNum = 2;
+    pump.MassFlowRateMax = 1.0;
+    pump.MassFlowRateMin = 0.5;
+    Sched::ScheduleConstant flowSchedule;
+    pump.flowRateSched = &flowSchedule;
+
+    auto &inlet = state->dataLoopNodes->Node(pump.InletNodeNum);
+    auto const &outlet = state->dataLoopNodes->Node(pump.OutletNodeNum);
+    inlet.MassFlowRateMaxAvail = 1.0;
+    flowSchedule.currentVal = 0.1;
+    Pumps::SetupPumpMinMaxFlows(*state, 1, 1);
+    EXPECT_EQ(0.0, outlet.MassFlowRateMinAvail);
+    EXPECT_EQ(0.0, outlet.MassFlowRateMaxAvail);
+    EXPECT_EQ(0.0, inlet.MassFlowRateRequest);
+
+    flowSchedule.currentVal = 1.0;
+    inlet.MassFlowRateMaxAvail = 0.4;
+    Pumps::SetupPumpMinMaxFlows(*state, 1, 1);
+    EXPECT_EQ(0.0, outlet.MassFlowRateMaxAvail);
+    EXPECT_EQ(0.0, inlet.MassFlowRateRequest);
+
+    inlet.MassFlowRateMaxAvail = 0.5;
+    Pumps::SetupPumpMinMaxFlows(*state, 1, 1);
+    EXPECT_EQ(0.5, outlet.MassFlowRateMinAvail);
+    EXPECT_EQ(0.5, outlet.MassFlowRateMaxAvail);
+    EXPECT_EQ(0.5, inlet.MassFlowRateRequest);
 }
 
 // Pump query must retain the off state; the loop resolver selects the rated flow only after a load turns the loop on.

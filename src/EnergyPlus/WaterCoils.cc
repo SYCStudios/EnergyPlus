@@ -346,7 +346,6 @@ void GetWaterCoilInput(EnergyPlusData &state)
             ErrorsFound = true;
         }
 
-        waterCoil.WaterCoilModelA = "SIMPLE";
         waterCoil.WaterCoilModel = CoilModel::HeatingSimple; // 'SIMPLE'
         waterCoil.WaterCoilType = DataPlant::PlantEquipmentType::CoilWaterSimpleHeating;
 
@@ -518,7 +517,6 @@ void GetWaterCoilInput(EnergyPlusData &state)
             ErrorsFound = true;
         }
 
-        waterCoil.WaterCoilModelA = "DETAILED FLAT FIN";
         waterCoil.WaterCoilModel = CoilModel::CoolingDetailed; // 'DETAILED FLAT FIN'
         waterCoil.WaterCoilType = DataPlant::PlantEquipmentType::CoilWaterDetailedFlatCooling;
 
@@ -743,7 +741,6 @@ void GetWaterCoilInput(EnergyPlusData &state)
             ErrorsFound = true;
         }
 
-        waterCoil.WaterCoilModelA = "Cooling";
         waterCoil.WaterCoilModel = CoilModel::CoolingSimple; // 'Cooling'
         waterCoil.WaterCoilType = DataPlant::PlantEquipmentType::CoilWaterCooling;
 
@@ -2796,7 +2793,7 @@ void CalcSimpleHeatingCoil(EnergyPlusData &state,
     Real64 E1;
     Real64 E2;
     Real64 Effec;
-    Real64 Cp;
+    Real64 Cp = 0.0;
 
     auto &waterCoil = state.dataWaterCoils->WaterCoil(CoilNum);
     UA = waterCoil.UACoilVariable;
@@ -2876,6 +2873,12 @@ void CalcSimpleHeatingCoil(EnergyPlusData &state,
 
     if (fanOp == HVAC::FanOp::Cycling) {
         HeatingCoilLoad *= PartLoadRatio;
+    }
+
+    // Water outlet state based on the actual water flow rate through the coil
+    if (HeatingCoilLoad != 0.0 && waterCoil.InletWaterMassFlowRate > DataBranchAirLoopPlant::MassFlowTolerance) {
+        TempWaterOut = TempWaterIn - HeatingCoilLoad / (Cp * waterCoil.InletWaterMassFlowRate);
+        waterCoil.OutletWaterEnthalpy = waterCoil.InletWaterEnthalpy - HeatingCoilLoad / waterCoil.InletWaterMassFlowRate;
     }
 
     // Set the outlet conditions

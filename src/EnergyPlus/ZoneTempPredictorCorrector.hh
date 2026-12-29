@@ -51,7 +51,6 @@
 // C++ Headers
 #include <string>
 #include <unordered_set>
-#include <vector>
 
 // ObjexxFCL Headers
 #include <ObjexxFCL/Array1D.hh>
@@ -59,10 +58,10 @@
 
 // EnergyPlus Headers
 #include <EnergyPlus/Data/BaseData.hh>
-#include <EnergyPlus/DataGlobals.hh>
 #include <EnergyPlus/DataHeatBalFanSys.hh>
 #include <EnergyPlus/DataHeatBalance.hh>
 #include <EnergyPlus/EnergyPlus.hh>
+#include <EnergyPlus/FilledArray.hh>
 
 namespace EnergyPlus {
 
@@ -160,7 +159,6 @@ namespace ZoneTempPredictorCorrector {
         Real64 SumHmAW = 0.0;   // SUM OF ZONE AREA*Moist CONVECTION COEFF*INSIDE Humidity Ratio
         Real64 SumHmARa = 0.0;  // SUM OF ZONE AREA*Moist CONVECTION COEFF*Rho Air
         Real64 SumHmARaW = 0.0; // SUM OF ZONE AREA*Moist CONVECTION COEFF*Rho Air* Inside Humidity Ration
-        Real64 SumHmARaZ = 0.0;
 
         Real64 TempDepCoef = 0.0; // Temperature dependent coefficient
         Real64 TempIndCoef = 0.0; // Temperature ndependent coefficient
@@ -347,7 +345,8 @@ namespace ZoneTempPredictorCorrector {
     void CalcZoneComponentLoadSums(EnergyPlusData &state,
                                    int ZoneNum, // Zone number
                                    ZoneTempPredictorCorrector::ZoneSpaceHeatBalanceData *thisHB,
-                                   DataHeatBalance::AirReportVars &thisAirRpt);
+                                   DataHeatBalance::AirReportVars &thisAirRpt,
+                                   int reportSpaceNum = 0);
 
     bool VerifyThermostatInZone(EnergyPlusData &state, std::string const &ZoneName); // Zone to verify
 
@@ -386,8 +385,8 @@ namespace ZoneTempPredictorCorrector {
 
 struct ZoneTempPredictorCorrectorData : BaseGlobalStruct
 {
-    std::array<int, (int)HVAC::SetptType::Num> NumTempControls = {0};
-    std::array<int, (int)HVAC::SetptType::Num> NumComfortControls = {0};
+    std::array<int, (int)HVAC::SetptType::Num> NumTempControls{};
+    std::array<int, (int)HVAC::SetptType::Num> NumComfortControls{};
 
     // Number of zone with staged controlled objects
     int NumStageCtrZone = 0;
@@ -416,7 +415,7 @@ struct ZoneTempPredictorCorrectorData : BaseGlobalStruct
     std::array<Array1D<ZoneTempPredictorCorrector::ZoneSetptScheds>, (int)HVAC::SetptType::Num> comfortSetptScheds;
     ZoneTempPredictorCorrector::AdaptiveComfortDailySetPointSchedule AdapComfortDailySetPointSchedule;
 
-    std::array<Real64, 7> AdapComfortSetPointSummerDesDay = {-1};
+    std::array<Real64, 7> AdapComfortSetPointSummerDesDay = filled_array{-1.0};
 
     bool CalcZoneAirComfortSetPointsFirstTimeFlag = true; // Flag set to make sure you get input once
     bool MyEnvrnFlag = true;
