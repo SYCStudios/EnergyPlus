@@ -157,7 +157,8 @@ private:
     static Real64 safeInverse(Real64 const v)
     {
         // A large finite value (not infinity) avoids 0 * inf = NaN when the origin lies on a box face
-        return std::abs(v) > 1.0e-100 ? 1.0 / v : 1.0e100;
+        // Choosing the divisor first keeps MSVC from warning (C4723) when it can see that v is 0
+        return 1.0 / (std::abs(v) > 1.0e-100 ? v : 1.0e-100);
     }
 
     void buildNode(std::vector<Item> &items, int begin, int end);
