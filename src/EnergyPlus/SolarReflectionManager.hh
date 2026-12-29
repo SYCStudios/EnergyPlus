@@ -48,6 +48,10 @@
 #ifndef SolarReflectionManager_hh_INCLUDED
 #define SolarReflectionManager_hh_INCLUDED
 
+// C++ Headers
+#include <array>
+#include <vector>
+
 // ObjexxFCL Headers
 #include <ObjexxFCL/Array1D.hh>
 #include <ObjexxFCL/Array2D.hh>
@@ -56,6 +60,7 @@
 #include <EnergyPlus/DataGlobals.hh>
 #include <EnergyPlus/EnergyPlus.hh>
 #include <EnergyPlus/Geometry/Vector3D.hh>
+#include <EnergyPlus/SurfaceRayBVH.hh>
 #include <EnergyPlus/UtilityRoutines.hh>
 
 namespace EnergyPlus {
@@ -97,6 +102,15 @@ namespace SolarReflectionManager {
         }
     };
 
+    // Beam-to-diffuse factors for one hour of day, with the inputs they were calculated from
+    struct BeamDiffuseResult
+    {
+        Vector3D SunVec;          // Unit vector to sun
+        std::vector<bool> sunlit; // For each surface, whether it is sunlit enough to reflect
+        std::vector<Real64> obs;  // SurfReflFacBmToDiffSolObs for each receiving surface
+        std::vector<Real64> gnd;  // SurfReflFacBmToDiffSolGnd for each receiving surface
+    };
+
     void InitSolReflRecSurf(EnergyPlusData &state);
 
     //=====================================================================================================
@@ -124,55 +138,38 @@ struct SolarReflectionManagerData : BaseGlobalStruct
 
     Array1D<SolarReflectionManager::SolReflRecSurfData> SolReflRecSurf;
 
+    SurfaceRayBVH beamObstructions; // Surfaces that can block beam solar from a reflecting surface or the ground
+    SurfaceRayBVH skyObstructions;  // Surfaces that can block sky diffuse solar from the ground
+    std::array<SolarReflectionManager::BeamDiffuseResult, 24> beamDiffuseResults; // Latest result for each hour of day
+
     // static variables extracted from functions
-    int IHr = 0;          // Hour number
-    Vector3D SunVec;      // Unit vector to sun
-    int RecSurfNum = 0;   // Receiving surface number
-    int SurfNum = 0;      // Heat transfer surface number corresponding to RecSurfNum
-    int RecPtNum = 0;     // Receiving point number
-    int NumRecPts = 0;    // Number of receiving points on a receiving surface
-    int HitPtSurfNum = 0; // Surface number of hit point: -1 = ground,
-    // 0 = sky or obstruction with receiving point below ground level,
-    // >0 = obstruction with receiving point above ground level
-    int RayNum = 0;                  // Ray number
-    Vector3D OriginThisRay;          // Origin point of a ray (m)
-    Vector3D ObsHitPt;               // Hit point on obstruction (m)
-    int ObsSurfNum = 0;              // Obstruction surface number
-    Real64 CosIncBmAtHitPt = 0.0;    // Cosine of incidence angle of beam solar at hit point
-    Real64 CosIncBmAtHitPt2 = 0.0;   // Cosine of incidence angle of beam solar at hit point, the mirrored shading surface
-    Real64 BmReflSolRadiance = 0.0;  // Solar radiance at hit point due to incident beam, divided by beam normal irradiance
-    Real64 dReflBeamToDiffSol = 0.0; // Contribution to reflection factor at a receiving point from beam solar reflected from a hit point
-    Real64 SunLitFract = 0.0;        // Sunlit fraction
-    int NumHr = 0;                   // Hour number
-    Vector3D SunVect;                // Unit vector to sun
-    Vector3D SunVecMir;              // Unit vector to sun mirrored by a reflecting surface
-    Vector3D RecPt;                  // Receiving point (m)
-    Vector3D HitPtRefl;              // Hit point on a reflecting surface (m)
-    Vector3D HitPtObs;               // Hit point on obstruction (m)
-    Vector3D ReflNorm;               // Unit normal to reflecting surface
-    Real64 SpecReflectance = 0.0;    // Specular reflectance of a reflecting surface
-    int ConstrNumRefl = 0;           // Construction number of a reflecting surface
-    Real64 CosIncAngRefl = 0.0;      // Cosine of incidence angle of beam on reflecting surface
-    Real64 CosIncAngRec = 0.0;       // Angle of incidence of reflected beam on receiving surface
-    Real64 ReflFac = 0.0;            // Contribution to specular reflection factor
-    Real64 CosIncWeighted = 0.0;     // Cosine of incidence angle on receiving surf weighted by reflection factor
-    int iRecSurfNum = 0;             // Receiving surface number
-    int iSurfNum = 0;                // Heat transfer surface number corresponding to RecSurfNum
-    int iObsSurfNum = 0;             // Obstruction surface number
-    int iRecPtNum = 0;               // Receiving point number
-    int iNumRecPts = 0;              // Number of receiving points on a receiving surface
-    int HitPntSurfNum = 0;           // Surface number of hit point: -1 = ground,
+    int IHr = 0;                  // Hour number
+    int NumHr = 0;                // Hour number
+    Vector3D SunVect;             // Unit vector to sun
+    Vector3D SunVecMir;           // Unit vector to sun mirrored by a reflecting surface
+    Vector3D RecPt;               // Receiving point (m)
+    Vector3D HitPtRefl;           // Hit point on a reflecting surface (m)
+    Vector3D HitPtObs;            // Hit point on obstruction (m)
+    Vector3D ReflNorm;            // Unit normal to reflecting surface
+    Real64 SpecReflectance = 0.0; // Specular reflectance of a reflecting surface
+    int ConstrNumRefl = 0;        // Construction number of a reflecting surface
+    Real64 CosIncAngRefl = 0.0;   // Cosine of incidence angle of beam on reflecting surface
+    Real64 CosIncAngRec = 0.0;    // Angle of incidence of reflected beam on receiving surface
+    Real64 ReflFac = 0.0;         // Contribution to specular reflection factor
+    Real64 CosIncWeighted = 0.0;  // Cosine of incidence angle on receiving surf weighted by reflection factor
+    int iRecSurfNum = 0;          // Receiving surface number
+    int iSurfNum = 0;             // Heat transfer surface number corresponding to RecSurfNum
+    int iRecPtNum = 0;            // Receiving point number
+    int iNumRecPts = 0;           // Number of receiving points on a receiving surface
+    int HitPntSurfNum = 0;        // Surface number of hit point: -1 = ground,
     // 0 = sky or obstruction with receiving point below ground level,
     // >0 = obstruction with receiving point above ground level
     int HitPtSurfNumX = 0;           // For a shading surface, HitPtSurfNum for original surface, HitPitSurfNum + 1 for mirror surface
     int iRayNum = 0;                 // Ray number
     Vector3D HitPntRefl;             // Coordinates of hit point on obstruction or ground (m)
-    Vector3D HitPntObs;              // Hit point on an obstruction (m)
     Real64 SkyReflSolRadiance = 0.0; // Reflected radiance at hit point divided by unobstructed sky diffuse horizontal irradiance
     Real64 dReflSkySol = 0.0;        // Contribution to reflection factor at a receiving point from sky solar reflected from a hit point
     Vector3D URay;                   // Unit vector along ray from ground hit point
-    Vector3D SurfVertToGndPt;        // Vector from a vertex of possible obstructing surface to ground hit point (m)
-    Vector3D SurfVert;               // Surface vertex (m)
 
     void init_constant_state([[maybe_unused]] EnergyPlusData &state) override
     {
@@ -184,22 +181,10 @@ struct SolarReflectionManagerData : BaseGlobalStruct
 
     void clear_state() override
     {
+        this->beamObstructions.clear();
+        this->skyObstructions.clear();
+        this->beamDiffuseResults.fill({});
         this->IHr = 0;
-        this->SunVec = Vector3D();
-        this->RecSurfNum = 0;
-        this->SurfNum = 0;
-        this->RecPtNum = 0;
-        this->NumRecPts = 0;
-        this->HitPtSurfNum = 0;
-        this->RayNum = 0;
-        this->OriginThisRay = Vector3D();
-        this->ObsHitPt = Vector3D();
-        this->ObsSurfNum = 0;
-        this->CosIncBmAtHitPt = 0.0;
-        this->CosIncBmAtHitPt2 = 0.0;
-        this->BmReflSolRadiance = 0.0;
-        this->dReflBeamToDiffSol = 0.0;
-        this->SunLitFract = 0.0;
         this->NumHr = 0;
         this->SunVect = Vector3D();
         this->SunVecMir = Vector3D();
@@ -215,19 +200,15 @@ struct SolarReflectionManagerData : BaseGlobalStruct
         this->CosIncWeighted = 0.0;
         this->iRecSurfNum = 0;
         this->iSurfNum = 0;
-        this->iObsSurfNum = 0;
         this->iRecPtNum = 0;
         this->iNumRecPts = 0;
         this->HitPntSurfNum = 0;
         this->HitPtSurfNumX = 0;
         this->iRayNum = 0;
         this->HitPntRefl = Vector3D();
-        this->HitPntObs = Vector3D();
         this->SkyReflSolRadiance = 0.0;
         this->dReflSkySol = 0.0;
         this->URay = Vector3D();
-        this->SurfVertToGndPt = Vector3D();
-        this->SurfVert = Vector3D();
     }
 
     // Default Constructor

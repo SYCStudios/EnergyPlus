@@ -1896,6 +1896,22 @@ namespace DataHeatBalance {
             return m_data[index(hour, timeStep, iBack, surfNum)];
         }
 
+        // All entries as one flat list, to save and restore them
+        std::size_t size() const
+        {
+            return m_data.size();
+        }
+
+        WinBackSurfOverlap const &operator[](std::size_t const i) const
+        {
+            return m_data[i];
+        }
+
+        WinBackSurfOverlap &operator[](std::size_t const i)
+        {
+            return m_data[i];
+        }
+
     private:
         std::size_t index(int const hour, int const timeStep, int const iBack, int const surfNum) const
         {

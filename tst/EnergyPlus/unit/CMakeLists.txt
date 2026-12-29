@@ -259,6 +259,7 @@ set(test_src
     SiteShallowGroundTemperatures.unit.cc
     SizeWaterHeatingCoil.unit.cc
     SizingAnalysisObjects.unit.cc
+    SizingCache.unit.cc
     SizingManager.unit.cc
     SolarCollectors.unit.cc
     SolarShading.unit.cc
@@ -267,6 +268,7 @@ set(test_src
     StringUtilities.unit.cc
     SurfaceGeometry.unit.cc
     SurfaceOctree.unit.cc
+    SurfaceRayBVH.unit.cc
     SurfaceGroundHeatExchanger.unit.cc
     SwimmingPool.unit.cc
     SystemAvailabilityManager.unit.cc

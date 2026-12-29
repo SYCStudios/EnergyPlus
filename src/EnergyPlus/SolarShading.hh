@@ -49,8 +49,11 @@
 #define SolarShading_hh_INCLUDED
 
 // C++ Headers
+#include <cstddef>
+#include <deque>
 #include <fstream>
 #include <memory>
+#include <vector>
 
 // ObjexxFCL Headers
 #include <ObjexxFCL/Array2D.hh>
@@ -203,6 +206,36 @@ namespace SolarShading {
                                  int const NS2, // Number of the figure doing overlapping
                                  int const NS3  // Location to place results of overlap
     );
+
+    // Results of CalcPerSolarBeam for one set of sun positions, kept so that sizing periods and design days that share a
+    // date do not each repeat the shadowing calculation.
+    struct SolarBeamResult
+    {
+        std::vector<Real64> key; // Everything that varies between calls and affects the results, see solarBeamKey
+        std::vector<Real64> sunlitFrac;
+        std::vector<Real64> sunlitFracWithoutReveal;
+        std::vector<Real64> cosIncAng;
+        std::vector<Real64> sunlitFracHR;
+        std::vector<Real64> cosIncAngHR;
+        std::vector<Real64> outProjSLFracMult;
+        std::vector<Real64> inOutProjSLFracMult;
+        std::vector<Real64> surfSunlitArea; // Values left by the last time step of the day
+        std::vector<Real64> surfSunCosTheta;
+        std::vector<int> revealStatus;
+        std::vector<std::size_t> backSurfIndex; // Only the used entries of the (large, mostly empty) back surface arrays
+        std::vector<int> backSurfNum;
+        std::vector<Real64> backSurfOverlapArea;
+
+        std::size_t bytes() const;
+    };
+
+    bool canReuseSolarBeamResults(EnergyPlusData &state);
+
+    std::vector<Real64> solarBeamKey(EnergyPlusData &state, Real64 AvgEqOfTime, Real64 AvgSinSolarDeclin, Real64 AvgCosSolarDeclin);
+
+    void storeSolarBeamResult(EnergyPlusData &state, std::vector<Real64> &&key);
+
+    bool restoreSolarBeamResult(EnergyPlusData &state, std::vector<Real64> const &key);
 
     void CalcPerSolarBeam(EnergyPlusData &state,
                           Real64 const AvgEqOfTime,       // Average value of Equation of Time for period
@@ -509,7 +542,9 @@ struct SolarShadingData : BaseGlobalStruct
     std::vector<Real64> cos_Phi;
     std::vector<Real64> sin_Theta;
     std::vector<Real64> cos_Theta;
-    std::unique_ptr<std::iostream> shd_stream; // Shading file stream
+    std::unique_ptr<std::iostream> shd_stream;                  // Shading file stream
+    std::deque<SolarShading::SolarBeamResult> solarBeamResults; // Results available for reuse, oldest first
+    int numSolarBeamReuses = 0;                                 // Number of times a stored result has been used
 
     void init_constant_state([[maybe_unused]] EnergyPlusData &state) override
     {
@@ -521,6 +556,8 @@ struct SolarShadingData : BaseGlobalStruct
 
     void clear_state() override
     {
+        this->solarBeamResults.clear();
+        this->numSolarBeamReuses = 0;
         this->MaxHCV = 15;
         this->MaxHCS = 1500;
         this->MAXHCArrayBounds = 0;

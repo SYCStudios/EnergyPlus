@@ -3734,37 +3734,56 @@ void HTRANS0(EnergyPlusData &state,
         ShowFatalError(state, std::format("Solar Shading: HTrans0: Too many Figures (>{})", state.dataSolarShading->MaxHCS));
     }
 
-    state.dataSolarShading->HCNV(NS) = NumVertices;
+    auto &shd = *state.dataSolarShading;
+    shd.HCNV(NS) = NumVertices;
 
     // Tuned Linear indexing
 
-    assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCY));
-    assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCA));
-    assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCB));
-    assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCC));
+    assert(equal_dimensions(shd.HCX, shd.HCY));
+    assert(equal_dimensions(shd.HCX, shd.HCA));
+    assert(equal_dimensions(shd.HCX, shd.HCB));
+    assert(equal_dimensions(shd.HCX, shd.HCC));
 
-    int const l1 = state.dataSolarShading->HCX.index(NS, 1);
+    auto const l1 = shd.HCX.index(NS, 1);
+    Int64 *const X = &shd.HCX[l1];
+    Int64 *const Y = &shd.HCY[l1];
+    Int64 *const A = &shd.HCA[l1];
+    Int64 *const B = &shd.HCB[l1];
+    Int64 *const C = &shd.HCC[l1];
 
-    int l = state.dataSolarShading->HCX.index(NS, NumVertices + 1);
-    Int64 HCX_m = state.dataSolarShading->HCX[l] = state.dataSolarShading->HCX[l1]; // [ l1 ] == ( NS, 1 )
-    Int64 HCY_m = state.dataSolarShading->HCY[l] = state.dataSolarShading->HCY[l1]; // [ l1 ] == ( NS, 1 )
+    X[NumVertices] = X[0];
+    Y[NumVertices] = Y[0];
 
-    l = l1;
-    int m = l1 + 1u;
-    Int64 HCX_l;
-    Int64 HCY_l;
     Real64 SUM(0.0);
-    for (int N = 1; N <= NumVertices; ++N, ++l, ++m) { // [ l ] == ( NS, N ), [ m ] == ( NS, N + 1 )
-        HCX_l = HCX_m;
-        HCY_l = HCY_m;
-        HCX_m = state.dataSolarShading->HCX[m];
-        HCY_m = state.dataSolarShading->HCY[m];
-        state.dataSolarShading->HCA[l] = HCY_l - HCY_m;
-        state.dataSolarShading->HCB[l] = HCX_m - HCX_l;
-        SUM += state.dataSolarShading->HCC[l] = (HCY_m * HCX_l) - (HCX_m * HCY_l);
+    for (int N = 0; N < NumVertices; ++N) {
+        A[N] = Y[N] - Y[N + 1];
+        B[N] = X[N + 1] - X[N];
+        SUM += C[N] = (Y[N + 1] * X[N]) - (X[N + 1] * Y[N]);
     }
 
-    state.dataSolarShading->HCAREA(NS) = SUM * sqHCMULT_fac;
+    shd.HCAREA(NS) = SUM * sqHCMULT_fac;
+}
+
+// Convert the shadow vertices XVS, YVS to the integer coordinates of figure NS and close the polygon, without computing its sides
+static void setFigureVertices(EnergyPlusData &state,
+                              int const NS,         // Figure Number
+                              int const NumVertices // Number of vertices
+)
+{
+    if (NS > 2 * state.dataSolarShading->MaxHCS) {
+        ShowFatalError(state, std::format("Solar Shading: HTrans1: Too many Figures (>{})", state.dataSolarShading->MaxHCS));
+    }
+
+    auto &shd = *state.dataSolarShading;
+    auto const l1 = shd.HCX.index(NS, 1);
+    Int64 *const X = &shd.HCX[l1];
+    Int64 *const Y = &shd.HCY[l1];
+    for (int N = 0; N < NumVertices; ++N) {
+        X[N] = nint64(shd.XVS(N + 1) * HCMULT);
+        Y[N] = nint64(shd.YVS(N + 1) * HCMULT);
+    }
+    X[NumVertices] = X[0];
+    Y[NumVertices] = Y[0];
 }
 
 void HTRANS1(EnergyPlusData &state,
@@ -3772,50 +3791,38 @@ void HTRANS1(EnergyPlusData &state,
              int const NumVertices // Number of vertices
 )
 {
-    // Using/Aliasing
+    setFigureVertices(state, NS, NumVertices);
+    HTRANS0(state, NS, NumVertices);
+}
 
-    if (NS > 2 * state.dataSolarShading->MaxHCS) {
-        ShowFatalError(state, std::format("Solar Shading: HTrans1: Too many Figures (>{})", state.dataSolarShading->MaxHCS));
+// Returns true if every vertex of figure NS1 lies well outside the same edge of figure NS2, in which case clipping NS1 by NS2 leaves nothing.
+// Most shadows miss the receiving surface, so this avoids most of the clipping work. Clipping rounds intermediate vertices to whole units
+// and near-duplicate vertices are moved by up to 6 units, so the margin has to be much larger than that for the answer to be the same as
+// doing the clipping: 1000 units is 1 cm. Only the vertices are used, so the sides of NS2 need not have been computed yet.
+static bool isClearlyOutside(SolarShadingData const &shd, int const NS1, int const NS2, int const NV1, int const NV2)
+{
+    Real64 constexpr margin = 1000.0;
+    auto const l1 = shd.HCX.index(NS1, 1);
+    auto const l2 = shd.HCX.index(NS2, 1);
+    Int64 const *const X1 = &shd.HCX[l1];
+    Int64 const *const Y1 = &shd.HCY[l1];
+    Int64 const *const X2 = &shd.HCX[l2];
+    Int64 const *const Y2 = &shd.HCY[l2];
+    for (int N = 0; N < NV2; ++N) {
+        int const M = (N + 1 < NV2) ? N + 1 : 0;
+        Real64 const A(Y2[N] - Y2[M]);
+        Real64 const B(X2[M] - X2[N]);
+        Real64 const C((Y2[M] * X2[N]) - (X2[M] * Y2[N]));
+        Real64 const limit = margin * (std::abs(A) + std::abs(B));
+        int P = 0;
+        while (P < NV1 && X1[P] * A + Y1[P] * B + C > limit) {
+            ++P;
+        }
+        if (P == NV1) {
+            return true;
+        }
     }
-
-    state.dataSolarShading->HCNV(NS) = NumVertices;
-
-    // Tuned Linear indexing
-
-    assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCY));
-    assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCA));
-    assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCB));
-    assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCC));
-
-    int const l1 = state.dataSolarShading->HCX.index(NS, 1);
-
-    // only in HTRANS1
-    int l = l1;
-    for (int N = 1; N <= NumVertices; ++N, ++l) { // [ l ] == ( NS, N )
-        state.dataSolarShading->HCX[l] = nint64(state.dataSolarShading->XVS(N) * HCMULT);
-        state.dataSolarShading->HCY[l] = nint64(state.dataSolarShading->YVS(N) * HCMULT);
-    }
-
-    l = state.dataSolarShading->HCX.index(NS, NumVertices + 1);
-    Int64 HCX_m(state.dataSolarShading->HCX[l] = state.dataSolarShading->HCX[l1]); // [ l1 ] == ( NS, 1 )
-    Int64 HCY_m(state.dataSolarShading->HCY[l] = state.dataSolarShading->HCY[l1]);
-
-    l = l1;
-    int m = l1 + 1u;
-    Int64 HCX_l;
-    Int64 HCY_l;
-    Real64 SUM = 0.0;
-    for (int N = 1; N <= NumVertices; ++N, ++l, ++m) { // [ l ] == ( NS, N ), [ m ] == ( NS, N + 1 )
-        HCX_l = HCX_m;
-        HCY_l = HCY_m;
-        HCX_m = state.dataSolarShading->HCX[m];
-        HCY_m = state.dataSolarShading->HCY[m];
-        state.dataSolarShading->HCA[l] = HCY_l - HCY_m;
-        state.dataSolarShading->HCB[l] = HCX_m - HCX_l;
-        SUM += state.dataSolarShading->HCC[l] = (HCY_m * HCX_l) - (HCX_m * HCY_l);
-    }
-
-    state.dataSolarShading->HCAREA(NS) = SUM * sqHCMULT_fac;
+    return false;
 }
 
 void INCLOS(EnergyPlusData &state,
@@ -4361,7 +4368,7 @@ void CLIPPOLY(EnergyPlusData &state,
     typedef Array2D<Int64>::size_type size_type;
     bool INTFLAG; // For overlap status
     int S;        // Test vertex
-    int KK;       // Duplicate test index
+    int KK = 0;   // Duplicate test index
     int NVOUT;    // Current output length for loops
     int NVTEMP;
 
@@ -4379,6 +4386,12 @@ void CLIPPOLY(EnergyPlusData &state,
     assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCA));
     assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCB));
     assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCC));
+
+    if (!state.dataSysVars->SlaterBarsky && isClearlyOutside(*state.dataSolarShading, NS1, NS2, NV1, NV2)) {
+        NV3 = 0;
+        state.dataSolarShading->OverlapStatus = NoOverlap;
+        return;
+    }
 
     // Populate the arrays with the original polygon
     for (size_type j = 0, l = state.dataSolarShading->HCX.index(NS1, 1), e = NV1; j < e; ++j, ++l) {
@@ -4412,164 +4425,122 @@ void CLIPPOLY(EnergyPlusData &state,
         }
     }
 
-    int l = state.dataSolarShading->HCA.index(NS2, 1);
-    for (int E = 1; E <= NV2; ++E, ++l) { // Loop over edges of the clipping polygon
-        for (int P = 1; P <= NVOUT; ++P) {
-            state.dataSolarShading->XTEMP1(P) = state.dataSolarShading->XTEMP(P);
-            state.dataSolarShading->YTEMP1(P) = state.dataSolarShading->YTEMP(P);
-        }
-        S = NVOUT;
-        Real64 const HCA_E(state.dataSolarShading->HCA[l]);
-        Real64 const HCB_E(state.dataSolarShading->HCB[l]);
-        Real64 const HCC_E(state.dataSolarShading->HCC[l]);
-        Real64 XTEMP1_S(state.dataSolarShading->XTEMP1(S));
-        Real64 YTEMP1_S(state.dataSolarShading->YTEMP1(S));
-        for (int P = 1; P <= NVOUT; ++P) {
-            Real64 const XTEMP1_P(state.dataSolarShading->XTEMP1(P));
-            Real64 const YTEMP1_P(state.dataSolarShading->YTEMP1(P));
-            HFunct = XTEMP1_P * HCA_E + YTEMP1_P * HCB_E + HCC_E;
-            // S is constant within this block
-            if (HFunct <= 0.0) { // Vertex is not in the clipping plane
-                HFunct = XTEMP1_S * HCA_E + YTEMP1_S * HCB_E + HCC_E;
-                if (HFunct > 0.0) { // Test vertex is in the clipping plane
+    auto &shd = *state.dataSolarShading;
+    int const maxIntersections = 2 * (s_surf->MaxVerticesPerSurface + 1); // avoid assigning to element outside of XTEMP array size
 
+    // Raw views of the work arrays, zero-based. Refreshed if the arrays are ever enlarged below.
+    Real64 *XT = &shd.XTEMP(1);
+    Real64 *YT = &shd.YTEMP(1);
+    Real64 *AT = &shd.ATEMP(1);
+    Real64 *BT = &shd.BTEMP(1);
+    Real64 *CT = &shd.CTEMP(1);
+    Real64 *XT1 = &shd.XTEMP1(1);
+    Real64 *YT1 = &shd.YTEMP1(1);
+
+    // Drop the most recently added vertex if it nearly duplicates one of the first KK vertices
+    auto dropNearDuplicate = [&]() {
+        Real64 const x = XT[NVTEMP - 1];
+        Real64 const y = YT[NVTEMP - 1];
+        for (int K = 0; K < KK; ++K) {
+            if (std::abs(x - XT[K]) > 2.0 || std::abs(y - YT[K]) > 2.0) {
+                continue;
+            }
+            NVTEMP = KK;
+            break;
+        }
+    };
+
+    int l = shd.HCA.index(NS2, 1);
+    for (int E = 1; E <= NV2; ++E, ++l) { // Loop over edges of the clipping polygon
+        Real64 const HCA_E(shd.HCA[l]);
+        Real64 const HCB_E(shd.HCB[l]);
+        Real64 const HCC_E(shd.HCC[l]);
+
+        // Most edges either clip nothing or clip everything, so classify the vertices before moving any of them
+        int numInside = 0;
+        for (int P = 0; P < NVOUT; ++P) {
+            numInside += static_cast<int>(XT[P] * HCA_E + YT[P] * HCB_E + HCC_E <= 0.0);
+        }
+        if (numInside == 0) { // Polygon is entirely clipped away
+            NVOUT = 0;
+            break;
+        }
+
+        // On the last edge the full pass is always needed because it also removes near-duplicate vertices
+        if (numInside < NVOUT || E == NV2) {
+            for (int P = 0; P < NVOUT; ++P) {
+                XT1[P] = XT[P];
+                YT1[P] = YT[P];
+            }
+            S = NVOUT - 1;
+            Real64 HFunct_S = XT1[S] * HCA_E + YT1[S] * HCB_E + HCC_E;
+            for (int P = 0; P < NVOUT; ++P) {
+                HFunct = XT1[P] * HCA_E + YT1[P] * HCB_E + HCC_E;
+                bool const insideP = HFunct <= 0.0;
+                // The clip edge is crossed between S and P. Leaving the clipping polygon also requires room in the arrays.
+                if (insideP ? (HFunct_S > 0.0) : (HFunct_S <= 0.0 && NVTEMP < maxIntersections)) {
                     // Find/store the intersection of the clip edge and the line connecting S and P
                     KK = NVTEMP;
                     ++NVTEMP;
-                    Real64 const ATEMP_S(state.dataSolarShading->ATEMP(S));
-                    Real64 const BTEMP_S(state.dataSolarShading->BTEMP(S));
-                    Real64 const CTEMP_S(state.dataSolarShading->CTEMP(S));
-                    W = HCB_E * ATEMP_S - HCA_E * BTEMP_S;
+                    W = HCB_E * AT[S] - HCA_E * BT[S];
                     if (W != 0.0) {
                         Real64 const W_inv(1.0 / W);
-                        state.dataSolarShading->XTEMP(NVTEMP) = nint64((HCC_E * BTEMP_S - HCB_E * CTEMP_S) * W_inv);
-                        state.dataSolarShading->YTEMP(NVTEMP) = nint64((HCA_E * CTEMP_S - HCC_E * ATEMP_S) * W_inv);
+                        XT[NVTEMP - 1] = nint64((HCC_E * BT[S] - HCB_E * CT[S]) * W_inv);
+                        YT[NVTEMP - 1] = nint64((HCA_E * CT[S] - HCC_E * AT[S]) * W_inv);
                     } else {
-                        state.dataSolarShading->XTEMP(NVTEMP) = SafeDivide(HCC_E * BTEMP_S - HCB_E * CTEMP_S, W);
-                        state.dataSolarShading->YTEMP(NVTEMP) = SafeDivide(HCA_E * CTEMP_S - HCC_E * ATEMP_S, W);
+                        XT[NVTEMP - 1] = SafeDivide(HCC_E * BT[S] - HCB_E * CT[S], W);
+                        YT[NVTEMP - 1] = SafeDivide(HCA_E * CT[S] - HCC_E * AT[S], W);
                     }
                     INTFLAG = true;
-
                     if (E == NV2) { // Remove near-duplicates on last edge
-                        if (KK != 0) {
-                            Real64 const x(state.dataSolarShading->XTEMP(NVTEMP));
-                            Real64 const y(state.dataSolarShading->YTEMP(NVTEMP));
-                            for (int K = 1; K <= KK; ++K) {
-                                if (std::abs(x - state.dataSolarShading->XTEMP(K)) > 2.0) {
-                                    continue;
-                                }
-                                if (std::abs(y - state.dataSolarShading->YTEMP(K)) > 2.0) {
-                                    continue;
-                                }
-                                NVTEMP = KK;
-                                break; // K loop
-                            }
-                        }
+                        dropNearDuplicate();
                     }
                 }
 
-                KK = NVTEMP;
-                ++NVTEMP;
-                if (NVTEMP > state.dataSolarShading->MAXHCArrayBounds) {
-                    int const NewArrayBounds(state.dataSolarShading->MAXHCArrayBounds + state.dataSolarShading->MAXHCArrayIncrement);
-                    state.dataSolarShading->XTEMP.redimension(NewArrayBounds, 0.0);
-                    state.dataSolarShading->YTEMP.redimension(NewArrayBounds, 0.0);
-                    state.dataSolarShading->XTEMP1.redimension(NewArrayBounds, 0.0);
-                    state.dataSolarShading->YTEMP1.redimension(NewArrayBounds, 0.0);
-                    state.dataSolarShading->ATEMP.redimension(NewArrayBounds, 0.0);
-                    state.dataSolarShading->BTEMP.redimension(NewArrayBounds, 0.0);
-                    state.dataSolarShading->CTEMP.redimension(NewArrayBounds, 0.0);
-                    state.dataSolarShading->MAXHCArrayBounds = NewArrayBounds;
-                }
-
-                state.dataSolarShading->XTEMP(NVTEMP) = XTEMP1_P;
-                state.dataSolarShading->YTEMP(NVTEMP) = YTEMP1_P;
-
-                if (E == NV2) { // Remove near-duplicates on last edge
-                    if (KK != 0) {
-                        Real64 const x(state.dataSolarShading->XTEMP(NVTEMP));
-                        Real64 const y(state.dataSolarShading->YTEMP(NVTEMP));
-                        for (int K = 1; K <= KK; ++K) {
-                            if (std::abs(x - state.dataSolarShading->XTEMP(K)) > 2.0) {
-                                continue;
-                            }
-                            if (std::abs(y - state.dataSolarShading->YTEMP(K)) > 2.0) {
-                                continue;
-                            }
-                            NVTEMP = KK;
-                            break; // K loop
-                        }
+                if (insideP) {
+                    KK = NVTEMP;
+                    ++NVTEMP;
+                    if (NVTEMP > shd.MAXHCArrayBounds) {
+                        int const NewArrayBounds(shd.MAXHCArrayBounds + shd.MAXHCArrayIncrement);
+                        shd.XTEMP.redimension(NewArrayBounds, 0.0);
+                        shd.YTEMP.redimension(NewArrayBounds, 0.0);
+                        shd.XTEMP1.redimension(NewArrayBounds, 0.0);
+                        shd.YTEMP1.redimension(NewArrayBounds, 0.0);
+                        shd.ATEMP.redimension(NewArrayBounds, 0.0);
+                        shd.BTEMP.redimension(NewArrayBounds, 0.0);
+                        shd.CTEMP.redimension(NewArrayBounds, 0.0);
+                        shd.MAXHCArrayBounds = NewArrayBounds;
+                        XT = &shd.XTEMP(1);
+                        YT = &shd.YTEMP(1);
+                        AT = &shd.ATEMP(1);
+                        BT = &shd.BTEMP(1);
+                        CT = &shd.CTEMP(1);
+                        XT1 = &shd.XTEMP1(1);
+                        YT1 = &shd.YTEMP1(1);
+                    }
+                    XT[NVTEMP - 1] = XT1[P];
+                    YT[NVTEMP - 1] = YT1[P];
+                    if (E == NV2) { // Remove near-duplicates on last edge
+                        dropNearDuplicate();
                     }
                 }
+                S = P;
+                HFunct_S = HFunct;
+            } // end loop over points of subject polygon
 
-            } else {
-                HFunct = XTEMP1_S * HCA_E + YTEMP1_S * HCB_E + HCC_E;
-                if (HFunct <= 0.0) {                                        // Test vertex is not in the clipping plane
-                    if (NVTEMP < 2 * (s_surf->MaxVerticesPerSurface + 1)) { // avoid assigning to element outside of XTEMP array size
-                        KK = NVTEMP;
-                        ++NVTEMP;
-                        Real64 const ATEMP_S(state.dataSolarShading->ATEMP(S));
-                        Real64 const BTEMP_S(state.dataSolarShading->BTEMP(S));
-                        Real64 const CTEMP_S(state.dataSolarShading->CTEMP(S));
-                        W = HCB_E * ATEMP_S - HCA_E * BTEMP_S;
-                        if (W != 0.0) {
-                            Real64 const W_inv(1.0 / W);
-                            state.dataSolarShading->XTEMP(NVTEMP) = nint64((HCC_E * BTEMP_S - HCB_E * CTEMP_S) * W_inv);
-                            state.dataSolarShading->YTEMP(NVTEMP) = nint64((HCA_E * CTEMP_S - HCC_E * ATEMP_S) * W_inv);
-                        } else {
-                            state.dataSolarShading->XTEMP(NVTEMP) = SafeDivide(HCC_E * BTEMP_S - HCB_E * CTEMP_S, W);
-                            state.dataSolarShading->YTEMP(NVTEMP) = SafeDivide(HCA_E * CTEMP_S - HCC_E * ATEMP_S, W);
-                        }
-                        INTFLAG = true;
-
-                        if (E == NV2) { // Remove near-duplicates on last edge
-                            if (KK != 0) {
-                                Real64 const x(state.dataSolarShading->XTEMP(NVTEMP));
-                                Real64 const y(state.dataSolarShading->YTEMP(NVTEMP));
-                                for (int K = 1; K <= KK; ++K) {
-                                    if (std::abs(x - state.dataSolarShading->XTEMP(K)) > 2.0) {
-                                        continue;
-                                    }
-                                    if (std::abs(y - state.dataSolarShading->YTEMP(K)) > 2.0) {
-                                        continue;
-                                    }
-                                    NVTEMP = KK;
-                                    break; // K loop
-                                }
-                            }
-                        }
-                    }
-                }
+            NVOUT = NVTEMP;
+            if (NVOUT == 0) {
+                break; // Added to avoid array bounds violation and wasted looping
             }
-            S = P;
-            XTEMP1_S = XTEMP1_P;
-            YTEMP1_S = YTEMP1_P;
-        } // end loop over points of subject polygon
-
-        NVOUT = NVTEMP;
-        if (NVOUT == 0) {
-            break; // Added to avoid array bounds violation of XTEMP1 and YTEMP1 and wasted looping
+            NVTEMP = 0;
         }
-        NVTEMP = 0;
 
-        if (E != NV2) {
-            if (NVOUT > 2) { // Compute HC values for edges of output polygon
-                Real64 const X_1(state.dataSolarShading->XTEMP(1));
-                Real64 const Y_1(state.dataSolarShading->YTEMP(1));
-                Real64 X_P(X_1), X_P1 = X_1;
-                Real64 Y_P(Y_1), Y_P1 = Y_1;
-                for (int P = 1; P < NVOUT; ++P) {
-                    X_P1 = state.dataSolarShading->XTEMP(P + 1);
-                    Y_P1 = state.dataSolarShading->YTEMP(P + 1);
-                    state.dataSolarShading->ATEMP(P) = Y_P - Y_P1;
-                    state.dataSolarShading->BTEMP(P) = X_P1 - X_P;
-                    state.dataSolarShading->CTEMP(P) = X_P * Y_P1 - Y_P * X_P1;
-                    X_P = X_P1;
-                    Y_P = Y_P1;
-                }
-                state.dataSolarShading->ATEMP(NVOUT) = Y_P1 - Y_1;
-                state.dataSolarShading->BTEMP(NVOUT) = X_1 - X_P1;
-                state.dataSolarShading->CTEMP(NVOUT) = X_P1 * Y_1 - Y_P1 * X_1;
+        if (E != NV2 && NVOUT > 2) { // Compute HC values for edges of output polygon
+            for (int P = 0; P < NVOUT; ++P) {
+                int const P1 = (P + 1 < NVOUT) ? P + 1 : 0;
+                AT[P] = YT[P] - YT[P1];
+                BT[P] = XT[P1] - XT[P];
+                CT[P] = XT[P] * YT[P1] - YT[P] * XT[P1];
             }
         }
 
@@ -4849,6 +4820,12 @@ void DeterminePolygonOverlap(EnergyPlusData &state,
     } else {
         // simple polygon clipping
         CLIPPOLY(state, NS1, NS2, NV1, NV2, NV3);
+        if (NV3 == 0 && state.dataSolarShading->HCAREA(NS1) != 0.0) { // Nothing left, which is the most common result
+            state.dataSolarShading->HCNV(NS3) = 0;
+            state.dataSolarShading->HCAREA(NS3) = 0.0;
+            state.dataSolarShading->OverlapStatus = NoOverlap;
+            return;
+        }
     }
 
     if (NV3 < state.dataSolarShading->MaxHCV) {
@@ -4857,10 +4834,16 @@ void DeterminePolygonOverlap(EnergyPlusData &state,
             ORDER(state, NV3, NS3); // Put vertices in clockwise order.
         } else {
             assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCY));
-            int l = state.dataSolarShading->HCX.index(NS3, 1);
-            for (int N = 1; N <= NV3; ++N, ++l) {
-                state.dataSolarShading->HCX[l] = nint64(state.dataSolarShading->XTEMP(N)); // [ l ] == ( N, NS3 )
-                state.dataSolarShading->HCY[l] = nint64(state.dataSolarShading->YTEMP(N));
+            if (NV3 > 0) {
+                auto const l = state.dataSolarShading->HCX.index(NS3, 1);
+                Int64 *const X = &state.dataSolarShading->HCX[l];
+                Int64 *const Y = &state.dataSolarShading->HCY[l];
+                Real64 const *const XT = &state.dataSolarShading->XTEMP(1);
+                Real64 const *const YT = &state.dataSolarShading->YTEMP(1);
+                for (int N = 0; N < NV3; ++N) {
+                    X[N] = nint64(XT[N]);
+                    Y[N] = nint64(YT[N]);
+                }
             }
         }
 
@@ -5018,6 +5001,21 @@ void CalcPerSolarBeam(EnergyPlusData &state,
     }
     // Initialize/update the Complex Fenestration geometry and optical properties
     UpdateComplexWindows(state);
+
+    // Sizing periods and design days often share a date, and then have the same sun positions and shadows
+    bool const canReuse = canReuseSolarBeamResults(state);
+    std::vector<Real64> key;
+    if (canReuse) {
+        key = solarBeamKey(state, AvgEqOfTime, AvgSinSolarDeclin, AvgCosSolarDeclin);
+        if (restoreSolarBeamResult(state, key)) {
+            return;
+        }
+    }
+    auto const numTracked = [&state]() {
+        return state.dataSolarShading->NumTooManyFigures + state.dataSolarShading->NumTooManyVertices + state.dataSolarShading->NumBaseSubSurround;
+    };
+    int const numTrackedBefore = numTracked();
+
     if (!state.dataSysVars->DetailedSolarTimestepIntegration) {
         for (iHour = 1; iHour <= 24; ++iHour) { // Do for all hours.
             for (TS = 1; TS <= state.dataGlobal->TimeStepsInHour; ++TS) {
@@ -5027,6 +5025,137 @@ void CalcPerSolarBeam(EnergyPlusData &state,
     } else {
         FigureSolarBeamAtTimestep(state, state.dataGlobal->HourOfDay, state.dataGlobal->TimeStep);
     }
+
+    // Problems are counted each time they occur, so a calculation that found any has to be repeated to keep the counts right
+    if (canReuse && numTracked() == numTrackedBefore) {
+        storeSolarBeamResult(state, std::move(key));
+    }
+}
+
+std::size_t SolarBeamResult::bytes() const
+{
+    return sizeof(Real64) *
+               (key.size() + sunlitFrac.size() + sunlitFracWithoutReveal.size() + cosIncAng.size() + sunlitFracHR.size() + cosIncAngHR.size() +
+                outProjSLFracMult.size() + inOutProjSLFracMult.size() + surfSunlitArea.size() + surfSunCosTheta.size() + backSurfOverlapArea.size()) +
+           sizeof(int) * (revealStatus.size() + backSurfNum.size()) + sizeof(std::size_t) * backSurfIndex.size();
+}
+
+bool canReuseSolarBeamResults(EnergyPlusData &state)
+{
+    // Only sizing periods and design days are likely to repeat a date. The remaining conditions are options for which the
+    // results depend on more than solarBeamKey covers, or for which other results are calculated along the way.
+    using DataSystemVariables::ShadingMethod;
+    return state.dataGlobal->KindOfSim != Constant::KindOfSim::RunPeriodWeather && !state.dataSysVars->DetailedSolarTimestepIntegration &&
+           state.dataSysVars->shadingMethod != ShadingMethod::Scheduled && state.dataSysVars->shadingMethod != ShadingMethod::Imported &&
+           !(state.dataSysVars->DetailedSkyDiffuseAlgorithm && state.dataSurface->ShadingTransmittanceVaries) &&
+           state.dataEnvrn->varyingOrientationSched == nullptr && state.dataWindowComplexManager->NumComplexWind == 0;
+}
+
+std::vector<Real64> solarBeamKey(EnergyPlusData &state, Real64 const AvgEqOfTime, Real64 const AvgSinSolarDeclin, Real64 const AvgCosSolarDeclin)
+{
+    std::vector<Real64> key{AvgEqOfTime, AvgSinSolarDeclin, AvgCosSolarDeclin};
+
+    // Shading surface transmittance schedules, in order of first use
+    std::vector<Sched::Schedule *> scheds;
+    for (auto const &surf : state.dataSurface->Surface) {
+        if (surf.IsTransparent || surf.shadowSurfSched == nullptr || std::find(scheds.begin(), scheds.end(), surf.shadowSurfSched) != scheds.end()) {
+            continue;
+        }
+        scheds.push_back(surf.shadowSurfSched);
+        for (int hour = 1; hour <= Constant::iHoursInDay; ++hour) {
+            key.push_back(surf.shadowSurfSched->getHrTsVal(state, hour));
+            for (int timestep = 1; timestep <= state.dataGlobal->TimeStepsInHour; ++timestep) {
+                key.push_back(surf.shadowSurfSched->getHrTsVal(state, hour, timestep));
+            }
+        }
+    }
+    return key;
+}
+
+void storeSolarBeamResult(EnergyPlusData &state, std::vector<Real64> &&key)
+{
+    std::size_t constexpr maxBytes = 256u * 1024u * 1024u; // Limit on the memory used by all stored results
+
+    auto const copy = [](auto const &from, auto &to) { to.assign(from.data(), from.data() + from.size()); };
+    auto const &s_surf = state.dataSurface;
+    auto const &s_heatBal = state.dataHeatBal;
+    auto &s_shading = state.dataSolarShading;
+
+    SolarBeamResult result;
+    result.key = std::move(key);
+    copy(s_heatBal->SurfSunlitFrac, result.sunlitFrac);
+    copy(s_heatBal->SurfSunlitFracWithoutReveal, result.sunlitFracWithoutReveal);
+    copy(s_heatBal->SurfCosIncAng, result.cosIncAng);
+    copy(s_heatBal->SurfSunlitFracHR, result.sunlitFracHR);
+    copy(s_heatBal->SurfCosIncAngHR, result.cosIncAngHR);
+    copy(s_shading->SurfSunlitArea, result.surfSunlitArea);
+    copy(s_shading->SurfSunCosTheta, result.surfSunCosTheta);
+    copy(s_shading->SurfWinRevealStatus, result.revealStatus);
+    for (auto const &window : s_surf->SurfaceWindow) {
+        result.outProjSLFracMult.insert(result.outProjSLFracMult.end(), window.OutProjSLFracMult.begin(), window.OutProjSLFracMult.end());
+        result.inOutProjSLFracMult.insert(result.inOutProjSLFracMult.end(), window.InOutProjSLFracMult.begin(), window.InOutProjSLFracMult.end());
+    }
+    for (std::size_t i = 0; i < s_heatBal->SurfWinBackSurfOverlaps.size(); ++i) {
+        auto const &overlap = s_heatBal->SurfWinBackSurfOverlaps[i];
+        if (overlap.backSurfNum != 0 || overlap.overlapArea != 0.0) {
+            result.backSurfIndex.push_back(i);
+            result.backSurfNum.push_back(overlap.backSurfNum);
+            result.backSurfOverlapArea.push_back(overlap.overlapArea);
+        }
+    }
+
+    std::size_t total = result.bytes();
+    if (total > maxBytes) {
+        return;
+    }
+    for (auto const &stored : s_shading->solarBeamResults) {
+        total += stored.bytes();
+    }
+    while (total > maxBytes) {
+        total -= s_shading->solarBeamResults.front().bytes();
+        s_shading->solarBeamResults.pop_front();
+    }
+    s_shading->solarBeamResults.push_back(std::move(result));
+}
+
+bool restoreSolarBeamResult(EnergyPlusData &state, std::vector<Real64> const &key)
+{
+    auto &s_surf = state.dataSurface;
+    auto &s_heatBal = state.dataHeatBal;
+    auto &s_shading = state.dataSolarShading;
+
+    auto const found = std::find_if(
+        s_shading->solarBeamResults.begin(), s_shading->solarBeamResults.end(), [&key](SolarBeamResult const &stored) { return stored.key == key; });
+    if (found == s_shading->solarBeamResults.end()) {
+        return false;
+    }
+
+    auto const copy = [](auto const &from, auto &to) {
+        assert(from.size() == to.size());
+        std::copy(from.begin(), from.end(), to.data());
+    };
+    copy(found->sunlitFrac, s_heatBal->SurfSunlitFrac);
+    copy(found->sunlitFracWithoutReveal, s_heatBal->SurfSunlitFracWithoutReveal);
+    copy(found->cosIncAng, s_heatBal->SurfCosIncAng);
+    copy(found->sunlitFracHR, s_heatBal->SurfSunlitFracHR);
+    copy(found->cosIncAngHR, s_heatBal->SurfCosIncAngHR);
+    copy(found->surfSunlitArea, s_shading->SurfSunlitArea);
+    copy(found->surfSunCosTheta, s_shading->SurfSunCosTheta);
+    copy(found->revealStatus, s_shading->SurfWinRevealStatus);
+    auto outProj = found->outProjSLFracMult.begin();
+    auto inOutProj = found->inOutProjSLFracMult.begin();
+    for (auto &window : s_surf->SurfaceWindow) {
+        std::copy_n(outProj, window.OutProjSLFracMult.size(), window.OutProjSLFracMult.begin());
+        std::copy_n(inOutProj, window.InOutProjSLFracMult.size(), window.InOutProjSLFracMult.begin());
+        outProj += window.OutProjSLFracMult.size();
+        inOutProj += window.InOutProjSLFracMult.size();
+    }
+    // The caller has set all other entries to zero
+    for (std::size_t i = 0; i < found->backSurfIndex.size(); ++i) {
+        s_heatBal->SurfWinBackSurfOverlaps[found->backSurfIndex[i]] = {found->backSurfNum[i], found->backSurfOverlapArea[i]};
+    }
+    ++s_shading->numSolarBeamReuses;
+    return true;
 }
 
 void FigureSunCosines(EnergyPlusData &state,
@@ -6020,9 +6149,9 @@ void SHDBKS(EnergyPlusData &state,
 
         NS3 = state.dataSolarShading->LOCHCA + 1;
         state.dataSolarShading->HCT(NS3) = 0.0;
-        HTRANS1(state, NS3, NVT);
+        setFigureVertices(state, NS3, NVT);
 
-        // Adjust near-duplicate points.
+        // Adjust near-duplicate points. The sides are computed by HTRANS0 afterwards.
 
         NVR = state.dataSolarShading->HCNV(1);
         int l3 = state.dataSolarShading->HCX.index(NS3, 1);
@@ -6090,7 +6219,6 @@ void SHDGSS(EnergyPlusData &state,
     // REFERENCES:
     // BLAST/IBLAST code, original author George Walton
 
-    typedef Array2D<Int64>::size_type size_type;
     int GSSNR;             // General shadowing surface number
     int MainOverlapStatus; // Overlap status of the main overlap calculation not the check for
     // multiple overlaps (unless there was an error)
@@ -6121,6 +6249,7 @@ void SHDGSS(EnergyPlusData &state,
         int ExitLoopStatus = -1;
         auto const &GenSurf = state.dataShadowComb->ShadowComb(CurSurf).GenSurf;
         int const sunIsUp = DataEnvironment::SunIsUpValue;
+        bool const rejectEarly = state.dataSysVars->SutherlandHodgman && !state.dataSysVars->SlaterBarsky;
         for (int I = 1; I <= NGSS; ++I) { // Loop through all shadowing surfaces...
 
             GSSNR = GenSurf(I);
@@ -6215,33 +6344,39 @@ void SHDGSS(EnergyPlusData &state,
             // Transform to the homogeneous coordinate system.
 
             NS3 = state.dataSolarShading->LOCHCA + 1;
-            HTRANS1(state, NS3, state.dataSolarShading->NVS);
+            setFigureVertices(state, NS3, state.dataSolarShading->NVS);
 
-            // Adjust near-duplicate points.
+            state.dataSolarShading->CurrentShadowingSurface = I;
+            state.dataSolarShading->CurrentSurfaceBeingShadowed = GSSNR;
+
+            // Skip shadows that clearly miss the receiving surface
+            if (rejectEarly && NS3 <= state.dataSolarShading->MaxHCS &&
+                state.dataSolarShading->NVS == state.dataSolarShading->NumVertInShadowOrClippedSurface &&
+                isClearlyOutside(*state.dataSolarShading, 1, NS3, state.dataSolarShading->HCNV(1), state.dataSolarShading->NVS)) {
+                state.dataSolarShading->OverlapStatus = NoOverlap;
+                MainOverlapStatus = NoOverlap;
+                continue;
+            }
+
+            // Adjust near-duplicate points. The sides are computed by HTRANS0 afterwards.
 
             assert(equal_dimensions(state.dataSolarShading->HCX, state.dataSolarShading->HCY));
             assert(state.dataSolarShading->HCX.index(1, 1) == 0u);
-            size_type j(state.dataSolarShading->HCX.index(NS3, 1));
-            size_type NVR(state.dataSolarShading->HCNV(1));
-            for (int N = 1; N <= state.dataSolarShading->NumVertInShadowOrClippedSurface;
-                 ++N, ++j) {                                       // Tuned Logic change: break after 1st "close" point found
-                Int64 const HCX_N(state.dataSolarShading->HCX[j]); // [ j ] == ( NS3, N )
-                Int64 const HCY_N(state.dataSolarShading->HCY[j]);
-                for (size_type l = 0; l < NVR; ++l) { // [ l ] == ( 1, l+1 )
-                    Real64 const delX = std::abs(state.dataSolarShading->HCX[l] - HCX_N);
-                    if (delX > 6) {
+            Int64 *const HCX_NS3 = &state.dataSolarShading->HCX[state.dataSolarShading->HCX.index(NS3, 1)];
+            Int64 *const HCY_NS3 = &state.dataSolarShading->HCY[state.dataSolarShading->HCY.index(NS3, 1)];
+            Int64 const *const HCX_1 = &state.dataSolarShading->HCX[0];
+            Int64 const *const HCY_1 = &state.dataSolarShading->HCY[0];
+            int const NVR = state.dataSolarShading->HCNV(1);
+            int const NumVert = state.dataSolarShading->NumVertInShadowOrClippedSurface;
+            for (int N = 0; N < NumVert; ++N) { // Tuned Logic change: break after 1st "close" point found
+                Int64 const HCX_N = HCX_NS3[N];
+                Int64 const HCY_N = HCY_NS3[N];
+                for (int M = 0; M < NVR; ++M) {
+                    if (std::abs(HCX_1[M] - HCX_N) > 6 || std::abs(HCY_1[M] - HCY_N) > 6) {
                         continue;
                     }
-                    Real64 const delY = std::abs(state.dataSolarShading->HCY[l] - HCY_N);
-                    if (delY > 6) {
-                        continue;
-                    }
-                    if (delX > 0) {
-                        state.dataSolarShading->HCX[j] = state.dataSolarShading->HCX[l]; // [ j ] == ( NS3, N )
-                    }
-                    if (delY > 0) {
-                        state.dataSolarShading->HCY[j] = state.dataSolarShading->HCY[l];
-                    }
+                    HCX_NS3[N] = HCX_1[M];
+                    HCY_NS3[N] = HCY_1[M];
                     break;
                 }
             }
@@ -6260,8 +6395,6 @@ void SHDGSS(EnergyPlusData &state,
 
             // Determine overlap of shadow with receiving surface
 
-            state.dataSolarShading->CurrentShadowingSurface = I;
-            state.dataSolarShading->CurrentSurfaceBeingShadowed = GSSNR;
             NS1 = 1;
             NS2 = NS3;
             DeterminePolygonOverlap(state, NS1, NS2, NS3);

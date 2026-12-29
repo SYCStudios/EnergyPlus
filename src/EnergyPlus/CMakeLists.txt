@@ -599,6 +599,8 @@ set(SRC
     SingleDuct.hh
     SizingAnalysisObjects.cc
     SizingAnalysisObjects.hh
+    SizingCache.cc
+    SizingCache.hh
     SizingManager.cc
     SizingManager.hh
     SolarCollectors.cc
@@ -622,6 +624,8 @@ set(SRC
     SurfaceGroundHeatExchanger.hh
     SurfaceOctree.cc
     SurfaceOctree.hh
+    SurfaceRayBVH.cc
+    SurfaceRayBVH.hh
     SwimmingPool.cc
     SwimmingPool.hh
     SystemAvailabilityManager.cc

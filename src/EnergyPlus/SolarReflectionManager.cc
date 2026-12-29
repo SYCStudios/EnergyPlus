@@ -48,6 +48,8 @@
 // C++ Headers
 #include <cassert>
 #include <cmath>
+#include <utility>
+#include <vector>
 
 // EnergyPlus Headers
 #include <EnergyPlus/Construction.hh>
@@ -90,6 +92,9 @@ namespace SolarReflectionManager {
     using namespace DataEnvironment;
 
     using namespace DataVectorTypes;
+
+    // A surface with a smaller sunlit fraction than this does not reflect beam solar
+    Real64 constexpr MinSunlitFrac = 0.01;
 
     void InitSolReflRecSurf(EnergyPlusData &state)
     {
@@ -219,6 +224,28 @@ namespace SolarReflectionManager {
             state.dataSurface->CalcSolRefl = false;
             return;
         }
+
+        // Surfaces that can block the sun from a point on another surface or on the ground:
+        // skip mirrored surfaces (the original is included) and interior surfaces
+        std::vector<int> obstructions;
+        for (SurfNum = 1; SurfNum <= state.dataSurface->TotSurfaces; ++SurfNum) {
+            auto const &surface = state.dataSurface->Surface(SurfNum);
+            if (!surface.MirroredSurf && surface.ExtBoundCond < 1) {
+                obstructions.push_back(SurfNum);
+            }
+        }
+        state.dataSolarReflectionManager->beamObstructions.build(state.dataSurface->Surface, obstructions);
+
+        // Surfaces that can block the sky from a point on the ground: horizontal roof surfaces cannot
+        obstructions.clear();
+        for (int const ObsSurf : state.dataSurface->AllShadowPossObstrSurfaceList) {
+            if (!(state.dataSurface->Surface(ObsSurf).Tilt < 5.0)) {
+                obstructions.push_back(ObsSurf);
+            }
+        }
+        state.dataSolarReflectionManager->skyObstructions.build(state.dataSurface->Surface, obstructions);
+
+        state.dataSolarReflectionManager->beamDiffuseResults.fill({});
 
         state.dataSolarReflectionManager->SolReflRecSurf.allocate(state.dataSolarReflectionManager->TotSolReflRecSurf);
 
@@ -633,34 +660,47 @@ namespace SolarReflectionManager {
         Array1D<Real64> ReflBmToDiffSolGnd(state.dataSurface->MaxRecPts); // Irradiance at a receiving point for
         // beam solar diffusely reflected from the ground, divided by
         // beam normal irradiance
-        bool hit; // True iff obstruction is hit
-        ReflBmToDiffSolObs = 0.0;
-        ReflBmToDiffSolGnd = 0.0;
+        auto &s_refl = state.dataSolarReflectionManager;
+        auto &s_surf = state.dataSurface;
 
         // Unit vector to sun
-        state.dataSolarReflectionManager->SunVec = state.dataSurface->SurfSunCosHourly(iHour);
+        Vector3D const SunVec = s_surf->SurfSunCosHourly(iHour);
+
+        // The factors depend only on the sun position and on which surfaces are sunlit; everything else is fixed by
+        // InitSolReflRecSurf. This routine is often called again with the same values (e.g. for each environment during
+        // simulation setup, when shading is not updated), so reuse the previous results. A varying building orientation
+        // changes the surface normals used below, so results cannot be reused then.
+        bool const canReuse = state.dataEnvrn->varyingOrientationSched == nullptr;
+        std::vector<bool> sunlit;
+        auto &previous = s_refl->beamDiffuseResults[iHour - 1];
+        if (canReuse) {
+            sunlit.resize(s_surf->TotSurfaces);
+            for (int SurfNum = 1; SurfNum <= s_surf->TotSurfaces; ++SurfNum) {
+                sunlit[SurfNum - 1] = !(state.dataHeatBal->SurfSunlitFrac(iHour, 1, SurfNum) < MinSunlitFrac);
+            }
+            if (previous.SunVec == SunVec && previous.sunlit == sunlit) {
+                for (int RecSurfNum = 1; RecSurfNum <= s_refl->TotSolReflRecSurf; ++RecSurfNum) {
+                    int const SurfNum = s_refl->SolReflRecSurf(RecSurfNum).SurfNum;
+                    s_surf->SurfReflFacBmToDiffSolObs(iHour, SurfNum) = previous.obs[RecSurfNum - 1];
+                    s_surf->SurfReflFacBmToDiffSolGnd(iHour, SurfNum) = previous.gnd[RecSurfNum - 1];
+                }
+                return;
+            }
+        }
 
         // loop through each surface that can receive beam solar reflected as diffuse solar from other surfaces
-        for (state.dataSolarReflectionManager->RecSurfNum = 1;
-             state.dataSolarReflectionManager->RecSurfNum <= state.dataSolarReflectionManager->TotSolReflRecSurf;
-             ++state.dataSolarReflectionManager->RecSurfNum) {
-            state.dataSolarReflectionManager->SurfNum =
-                state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum).SurfNum;
+        for (int RecSurfNum = 1; RecSurfNum <= s_refl->TotSolReflRecSurf; ++RecSurfNum) {
+            auto const &recSurf = s_refl->SolReflRecSurf(RecSurfNum);
+            int const SurfNum = recSurf.SurfNum;
 
-            for (state.dataSolarReflectionManager->RecPtNum = 1;
-                 state.dataSolarReflectionManager->RecPtNum <=
-                 state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum).NumRecPts;
-                 ++state.dataSolarReflectionManager->RecPtNum) {
-                ReflBmToDiffSolObs(state.dataSolarReflectionManager->RecPtNum) = 0.0;
-                ReflBmToDiffSolGnd(state.dataSolarReflectionManager->RecPtNum) = 0.0;
+            for (int RecPtNum = 1; RecPtNum <= recSurf.NumRecPts; ++RecPtNum) {
+                ReflBmToDiffSolObs(RecPtNum) = 0.0;
+                ReflBmToDiffSolGnd(RecPtNum) = 0.0;
 
-                for (state.dataSolarReflectionManager->RayNum = 1;
-                     state.dataSolarReflectionManager->RayNum <=
-                     state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum).NumReflRays;
-                     ++state.dataSolarReflectionManager->RayNum) {
-                    state.dataSolarReflectionManager->HitPtSurfNum =
-                        state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum)
-                            .HitPtSurfNum(state.dataSolarReflectionManager->RayNum, state.dataSolarReflectionManager->RecPtNum);
+                for (int RayNum = 1; RayNum <= recSurf.NumReflRays; ++RayNum) {
+                    // Surface number of hit point: -1 = ground, 0 = sky or obstruction with receiving point below ground level,
+                    // >0 = obstruction with receiving point above ground level
+                    int const HitPtSurfNum = recSurf.HitPtSurfNum(RayNum, RecPtNum);
 
                     // Skip rays that do not hit an obstruction or ground.
                     // (Note that if a downgoing ray does not hit an obstruction it will have HitPtSurfNum = 0
@@ -670,13 +710,13 @@ namespace SolarReflectionManager {
                     // beam and sky solar radiation. As far as reflected solar is concerned, the program does
                     // not handle a sloped ground plane or a horizontal ground plane whose level is different
                     // from one side of the building to another.)
-                    if (state.dataSolarReflectionManager->HitPtSurfNum == 0) {
+                    if (HitPtSurfNum == 0) {
                         continue; // Ray hits sky or obstruction with receiving pt. below ground level
                     }
 
-                    if (state.dataSolarReflectionManager->HitPtSurfNum > 0) {
+                    if (HitPtSurfNum > 0) {
                         // Skip rays that hit a daylighting shelf, from which solar reflection is calculated separately.
-                        if (state.dataSurface->SurfDaylightingShelfInd(state.dataSolarReflectionManager->HitPtSurfNum) > 0) {
+                        if (s_surf->SurfDaylightingShelfInd(HitPtSurfNum) > 0) {
                             continue;
                         }
 
@@ -684,65 +724,40 @@ namespace SolarReflectionManager {
                         // If hit point's surface is a window or glass door go to next ray since it is assumed for now
                         // that windows have only beam-to-beam, not beam-to-diffuse, reflection
                         // TH 3/29/2010. Code modified and moved
-                        if (state.dataSurface->Surface(state.dataSolarReflectionManager->HitPtSurfNum).Class == SurfaceClass::Window ||
-                            state.dataSurface->Surface(state.dataSolarReflectionManager->HitPtSurfNum).Class == SurfaceClass::GlassDoor) {
+                        if (s_surf->Surface(HitPtSurfNum).Class == SurfaceClass::Window ||
+                            s_surf->Surface(HitPtSurfNum).Class == SurfaceClass::GlassDoor) {
                             continue;
                         }
 
                         // Skip rays that hit non-sunlit surface. Assume first time step of the hour.
-                        state.dataSolarReflectionManager->SunLitFract =
-                            state.dataHeatBal->SurfSunlitFrac(iHour, 1, state.dataSolarReflectionManager->HitPtSurfNum);
-
                         // If hit point's surface is not sunlit go to next ray
                         // TH 3/25/2010. why limit to HeatTransSurf? shading surfaces should also apply
-                        // IF(Surface(HitPtSurfNum)%HeatTransSurf .AND. SunLitFract < 0.01d0) CYCLE
-                        if (state.dataSolarReflectionManager->SunLitFract < 0.01) {
+                        if (state.dataHeatBal->SurfSunlitFrac(iHour, 1, HitPtSurfNum) < MinSunlitFrac) {
                             continue;
                         }
 
                         // TH 3/26/2010. If the hit point falls into the shadow even though SunLitFract > 0, can Cycle.
                         //  This cannot be done now, therefore there are follow-up checks of blocking sun ray
                         //   from the hit point.
-
-                        // TH 3/29/2010. Code modified and moved up
-                        // If hit point's surface is a window go to next ray since it is assumed for now
-                        // that windows have only beam-to-beam, not beam-to-diffuse, reflection
-                        // IF(Surface(HitPtSurfNum)%Construction > 0) THEN
-                        //  IF(Construct(Surface(HitPtSurfNum)%Construction)%TypeIsWindow) CYCLE
-                        // END IF
                     }
 
                     // Does an obstruction block the vector from this ray's hit point to the sun?
-                    state.dataSolarReflectionManager->OriginThisRay =
-                        state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum)
-                            .HitPt(state.dataSolarReflectionManager->RayNum, state.dataSolarReflectionManager->RecPtNum);
+                    Vector3D const &OriginThisRay = recSurf.HitPt(RayNum, RecPtNum);
 
                     // Note: if sun is in back of hit surface relative to receiving point, CosIncBmAtHitPt will be < 0
-                    state.dataSolarReflectionManager->CosIncBmAtHitPt =
-                        (state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum)
-                             .HitPtNormVec(state.dataSolarReflectionManager->RayNum, state.dataSolarReflectionManager->RecPtNum))
-                            .dot(state.dataSolarReflectionManager->SunVec);
-                    if (state.dataSolarReflectionManager->CosIncBmAtHitPt <= 0.0) {
+                    Real64 const CosIncBmAtHitPt = recSurf.HitPtNormVec(RayNum, RecPtNum).dot(SunVec);
+                    if (CosIncBmAtHitPt <= 0.0) {
                         continue;
                     }
 
                     // CR 7872 - TH 4/6/2010. The shading surfaces should point to the receiving heat transfer surface
                     //  according to the the right hand rule. If user inputs do not follow the rule, use the following
                     //  code to check the mirrored shading surface
-                    if (state.dataSolarReflectionManager->HitPtSurfNum > 0) {
-                        if (state.dataSurface->Surface(state.dataSolarReflectionManager->HitPtSurfNum).IsShadowing) {
-                            if (state.dataSolarReflectionManager->HitPtSurfNum + 1 < state.dataSurface->TotSurfaces) {
-                                if (state.dataSurface->Surface(state.dataSolarReflectionManager->HitPtSurfNum + 1).IsShadowing &&
-                                    state.dataSurface->Surface(state.dataSolarReflectionManager->HitPtSurfNum + 1).MirroredSurf) {
-                                    // Check whether the sun is behind the mirrored shading surface
-                                    state.dataSolarReflectionManager->CosIncBmAtHitPt2 =
-                                        (state.dataSurface->Surface(state.dataSolarReflectionManager->HitPtSurfNum + 1).OutNormVec)
-                                            .dot(state.dataSolarReflectionManager->SunVec);
-                                    if (state.dataSolarReflectionManager->CosIncBmAtHitPt2 >= 0.0) {
-                                        continue;
-                                    }
-                                }
-                            }
+                    if (HitPtSurfNum > 0 && s_surf->Surface(HitPtSurfNum).IsShadowing && HitPtSurfNum + 1 < s_surf->TotSurfaces) {
+                        auto const &nextSurf = s_surf->Surface(HitPtSurfNum + 1);
+                        // Check whether the sun is behind the mirrored shading surface
+                        if (nextSurf.IsShadowing && nextSurf.MirroredSurf && nextSurf.OutNormVec.dot(SunVec) >= 0.0) {
+                            continue;
                         }
                     }
 
@@ -750,124 +765,69 @@ namespace SolarReflectionManager {
                     //  rather than RecSurfNum, because if the HitPtSurfNum is a shading surface,
                     //  it does not belong to SolReflRecSurf which only contain heat transfer surfaces
                     //  that can receive reflected solar (ExtSolar = True)!
-
-                    // To speed up, ideally should store all possible shading surfaces for the HitPtSurfNum
-                    //  obstruction surface in the SolReflSurf(HitPtSurfNum)%PossibleObsSurfNums(loop) array as well
-                    hit = false;
-                    for (state.dataSolarReflectionManager->ObsSurfNum = 1;
-                         state.dataSolarReflectionManager->ObsSurfNum <= state.dataSurface->TotSurfaces;
-                         ++state.dataSolarReflectionManager->ObsSurfNum) {
-                        //        DO loop = 1,SolReflRecSurf(RecSurfNum)%NumPossibleObs
-                        //          ObsSurfNum = SolReflRecSurf(RecSurfNum)%PossibleObsSurfNums(loop)
-
-                        // CR 8959 -- The other side of a mirrored surface cannot obstruct the mirrored surface
-                        if (state.dataSolarReflectionManager->HitPtSurfNum > 0) {
-                            if (state.dataSurface->Surface(state.dataSolarReflectionManager->HitPtSurfNum).MirroredSurf) {
-                                if (state.dataSolarReflectionManager->ObsSurfNum == state.dataSolarReflectionManager->HitPtSurfNum - 1) {
-                                    continue;
-                                }
-                            }
+                    // CR 8959 -- The other side of a mirrored surface cannot obstruct the mirrored surface
+                    int const MirrorSurfNum = (HitPtSurfNum > 0 && s_surf->Surface(HitPtSurfNum).MirroredSurf) ? HitPtSurfNum - 1 : 0;
+                    bool const hit = s_refl->beamObstructions.anyHit(OriginThisRay, SunVec, [&](int const ObsSurfNum) {
+                        // Obstruction cannot be the hit surface itself
+                        if (ObsSurfNum == HitPtSurfNum || ObsSurfNum == MirrorSurfNum) {
+                            return false;
                         }
-
-                        // skip the hit surface
-                        if (state.dataSolarReflectionManager->ObsSurfNum == state.dataSolarReflectionManager->HitPtSurfNum) {
-                            continue;
-                        }
-
-                        // skip mirrored surfaces
-                        if (state.dataSurface->Surface(state.dataSolarReflectionManager->ObsSurfNum).MirroredSurf) {
-                            continue;
-                        }
-                        // IF(Surface(ObsSurfNum)%ShadowingSurf .AND. Surface(ObsSurfNum)%Name(1:3) == 'Mir') THEN
-                        //  CYCLE
-                        // ENDIF
-
-                        // skip interior surfaces
-                        if (state.dataSurface->Surface(state.dataSolarReflectionManager->ObsSurfNum).ExtBoundCond >= 1) {
-                            continue;
-                        }
-
-                        // For now it is assumed that obstructions that are shading surfaces are opaque.
-                        // An improvement here would be to allow these to have transmittance.
-                        hit = PierceSurface(state,
-                                            state.dataSolarReflectionManager->ObsSurfNum,
-                                            state.dataSolarReflectionManager->OriginThisRay,
-                                            state.dataSolarReflectionManager->SunVec,
-                                            state.dataSolarReflectionManager->ObsHitPt);
-                        if (hit) {
-                            break; // An obstruction was hit
-                        }
-                    }
+                        Vector3D ObsHitPt; // Hit point on obstruction (m)
+                        return PierceSurface(state, ObsSurfNum, OriginThisRay, SunVec, ObsHitPt);
+                    });
                     if (hit) {
                         continue; // Sun does not reach this ray's hit point
                     }
 
-                    // Sun reaches this ray's hit point; get beam-reflected diffuse radiance at hit point for
-                    // unit beam normal solar
+                    // Sun reaches this ray's hit point; get reflected radiance at hit point.
+                    // This is the solar radiance at hit point due to incident beam, divided by beam normal irradiance
+                    Real64 const BmReflSolRadiance = CosIncBmAtHitPt * recSurf.HitPtSolRefl(RayNum, RecPtNum);
 
-                    // CosIncBmAtHitPt = DOT_PRODUCT(SolReflRecSurf(RecSurfNum)%HitPtNormVec(RecPtNum,RayNum),SunVec)
-                    // Note: if sun is in back of hit surface relative to receiving point, CosIncBmAtHitPt will be < 0
-                    // and use of MAX in following gives zero beam solar reflecting at hit point.
-                    // BmReflSolRadiance = MAX(0.0d0,CosIncBmAtHitPt)*SolReflRecSurf(RecSurfNum)%HitPtSolRefl(RecPtNum,RayNum)
-
-                    state.dataSolarReflectionManager->BmReflSolRadiance =
-                        state.dataSolarReflectionManager->CosIncBmAtHitPt *
-                        state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum)
-                            .HitPtSolRefl(state.dataSolarReflectionManager->RayNum, state.dataSolarReflectionManager->RecPtNum);
-
-                    if (state.dataSolarReflectionManager->BmReflSolRadiance > 0.0) {
+                    if (BmReflSolRadiance > 0.0) {
                         // Contribution to reflection factor from this hit point
-                        if (state.dataSolarReflectionManager->HitPtSurfNum > 0) {
+                        if (HitPtSurfNum > 0) {
                             // Ray hits an obstruction
-                            state.dataSolarReflectionManager->dReflBeamToDiffSol =
-                                state.dataSolarReflectionManager->BmReflSolRadiance *
-                                state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum)
-                                    .dOmegaRay(state.dataSolarReflectionManager->RayNum) *
-                                state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum)
-                                    .CosIncAngRay(state.dataSolarReflectionManager->RayNum) /
-                                Constant::Pi;
-                            ReflBmToDiffSolObs(state.dataSolarReflectionManager->RecPtNum) += state.dataSolarReflectionManager->dReflBeamToDiffSol;
+                            ReflBmToDiffSolObs(RecPtNum) +=
+                                BmReflSolRadiance * recSurf.dOmegaRay(RayNum) * recSurf.CosIncAngRay(RayNum) / Constant::Pi;
                         } else {
                             // Ray hits ground (in this case we do not multiply by BmReflSolRadiance since
                             // ground reflectance and cos of incidence angle of sun on
                             // ground is taken into account later when SurfReflFacBmToDiffSolGnd is used)
-                            state.dataSolarReflectionManager->dReflBeamToDiffSol =
-                                state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum)
-                                    .dOmegaRay(state.dataSolarReflectionManager->RayNum) *
-                                state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum)
-                                    .CosIncAngRay(state.dataSolarReflectionManager->RayNum) /
-                                Constant::Pi;
-                            ReflBmToDiffSolGnd(state.dataSolarReflectionManager->RecPtNum) += state.dataSolarReflectionManager->dReflBeamToDiffSol;
+                            ReflBmToDiffSolGnd(RecPtNum) += recSurf.dOmegaRay(RayNum) * recSurf.CosIncAngRay(RayNum) / Constant::Pi;
                         }
                     }
                 } // End of loop over rays from receiving point
             } // End of loop over receiving points
 
             // Average over receiving points
-            state.dataSurface->SurfReflFacBmToDiffSolObs(iHour, state.dataSolarReflectionManager->SurfNum) = 0.0;
-            state.dataSurface->SurfReflFacBmToDiffSolGnd(iHour, state.dataSolarReflectionManager->SurfNum) = 0.0;
-            state.dataSolarReflectionManager->NumRecPts =
-                state.dataSolarReflectionManager->SolReflRecSurf(state.dataSolarReflectionManager->RecSurfNum).NumRecPts;
-            for (state.dataSolarReflectionManager->RecPtNum = 1;
-                 state.dataSolarReflectionManager->RecPtNum <= state.dataSolarReflectionManager->NumRecPts;
-                 ++state.dataSolarReflectionManager->RecPtNum) {
-                state.dataSurface->SurfReflFacBmToDiffSolObs(iHour, state.dataSolarReflectionManager->SurfNum) +=
-                    ReflBmToDiffSolObs(state.dataSolarReflectionManager->RecPtNum);
-                state.dataSurface->SurfReflFacBmToDiffSolGnd(iHour, state.dataSolarReflectionManager->SurfNum) +=
-                    ReflBmToDiffSolGnd(state.dataSolarReflectionManager->RecPtNum);
+            Real64 &FacObs = s_surf->SurfReflFacBmToDiffSolObs(iHour, SurfNum);
+            Real64 &FacGnd = s_surf->SurfReflFacBmToDiffSolGnd(iHour, SurfNum);
+            FacObs = 0.0;
+            FacGnd = 0.0;
+            for (int RecPtNum = 1; RecPtNum <= recSurf.NumRecPts; ++RecPtNum) {
+                FacObs += ReflBmToDiffSolObs(RecPtNum);
+                FacGnd += ReflBmToDiffSolGnd(RecPtNum);
             }
-            state.dataSurface->SurfReflFacBmToDiffSolObs(iHour, state.dataSolarReflectionManager->SurfNum) /=
-                state.dataSolarReflectionManager->NumRecPts;
-            state.dataSurface->SurfReflFacBmToDiffSolGnd(iHour, state.dataSolarReflectionManager->SurfNum) /=
-                state.dataSolarReflectionManager->NumRecPts;
+            FacObs /= recSurf.NumRecPts;
+            FacGnd /= recSurf.NumRecPts;
 
             // Do not allow SurfReflFacBmToDiffSolGnd to exceed the surface's unobstructed ground view factor
-            state.dataSurface->SurfReflFacBmToDiffSolGnd(iHour, state.dataSolarReflectionManager->SurfNum) =
-                min(0.5 * (1.0 - state.dataSurface->Surface(state.dataSolarReflectionManager->SurfNum).CosTilt),
-                    state.dataSurface->SurfReflFacBmToDiffSolGnd(iHour, state.dataSolarReflectionManager->SurfNum));
+            FacGnd = min(0.5 * (1.0 - s_surf->Surface(SurfNum).CosTilt), FacGnd);
             // Note: the above factors are dimensionless; they are equal to
             // (W/m2 reflected solar incident on SurfNum)/(W/m2 beam normal solar)
         } // End of loop over receiving surfaces
+
+        if (canReuse) {
+            previous.SunVec = SunVec;
+            previous.sunlit = std::move(sunlit);
+            previous.obs.resize(s_refl->TotSolReflRecSurf);
+            previous.gnd.resize(s_refl->TotSolReflRecSurf);
+            for (int RecSurfNum = 1; RecSurfNum <= s_refl->TotSolReflRecSurf; ++RecSurfNum) {
+                int const SurfNum = s_refl->SolReflRecSurf(RecSurfNum).SurfNum;
+                previous.obs[RecSurfNum - 1] = s_surf->SurfReflFacBmToDiffSolObs(iHour, SurfNum);
+                previous.gnd[RecSurfNum - 1] = s_surf->SurfReflFacBmToDiffSolGnd(iHour, SurfNum);
+            }
+        }
     }
 
     //=================================================================================================
@@ -1291,42 +1251,24 @@ namespace SolarReflectionManager {
                                 state.dataSolarReflectionManager->URay.x = cos_Phi[IPhi] * cos_Theta[ITheta];
                                 state.dataSolarReflectionManager->URay.y = cos_Phi[IPhi] * sin_Theta[ITheta];
                                 // Does this ray hit an obstruction?
-                                hitObs = false;
-                                for (int ObsSurfNum : state.dataSurface->AllShadowPossObstrSurfaceList) {
-                                    state.dataSolarReflectionManager->iObsSurfNum = ObsSurfNum;
-                                    // Horizontal roof surfaces cannot be obstructions for rays from ground
-                                    if (state.dataSurface->Surface(state.dataSolarReflectionManager->iObsSurfNum).Tilt < 5.0) {
-                                        continue;
-                                    }
-                                    if (!state.dataSurface->Surface(state.dataSolarReflectionManager->iObsSurfNum).IsShadowing) {
-                                        if ((state.dataSolarReflectionManager->URay)
-                                                .dot(state.dataSurface->Surface(state.dataSolarReflectionManager->iObsSurfNum).OutNormVec) >= 0.0) {
-                                            continue;
-                                        }
-                                        // Special test for vertical surfaces with URay dot OutNormVec < 0; excludes
-                                        // case where ground hit point is in back of ObsSurfNum
-                                        if (state.dataSurface->Surface(state.dataSolarReflectionManager->iObsSurfNum).Tilt > 89.0 &&
-                                            state.dataSurface->Surface(state.dataSolarReflectionManager->iObsSurfNum).Tilt < 91.0) {
-                                            state.dataSolarReflectionManager->SurfVert =
-                                                state.dataSurface->Surface(state.dataSolarReflectionManager->iObsSurfNum).Vertex(2);
-                                            state.dataSolarReflectionManager->SurfVertToGndPt =
-                                                state.dataSolarReflectionManager->HitPntRefl - state.dataSolarReflectionManager->SurfVert;
-                                            if ((state.dataSolarReflectionManager->SurfVertToGndPt)
-                                                    .dot(state.dataSurface->Surface(state.dataSolarReflectionManager->iObsSurfNum).OutNormVec) <
-                                                0.0) {
-                                                continue;
+                                hitObs = state.dataSolarReflectionManager->skyObstructions.anyHit(
+                                    state.dataSolarReflectionManager->HitPntRefl, state.dataSolarReflectionManager->URay, [&](int const ObsSurfNum) {
+                                        auto const &obsSurf = state.dataSurface->Surface(ObsSurfNum);
+                                        if (!obsSurf.IsShadowing) {
+                                            if (state.dataSolarReflectionManager->URay.dot(obsSurf.OutNormVec) >= 0.0) {
+                                                return false;
+                                            }
+                                            // Special test for vertical surfaces with URay dot OutNormVec < 0; excludes
+                                            // case where ground hit point is in back of ObsSurfNum
+                                            if (obsSurf.Tilt > 89.0 && obsSurf.Tilt < 91.0 &&
+                                                (state.dataSolarReflectionManager->HitPntRefl - obsSurf.Vertex(2)).dot(obsSurf.OutNormVec) < 0.0) {
+                                                return false;
                                             }
                                         }
-                                    }
-                                    hitObs = PierceSurface(state,
-                                                           state.dataSolarReflectionManager->iObsSurfNum,
-                                                           state.dataSolarReflectionManager->HitPntRefl,
-                                                           state.dataSolarReflectionManager->URay,
-                                                           state.dataSolarReflectionManager->HitPntObs);
-                                    if (hitObs) {
-                                        break;
-                                    }
-                                }
+                                        Vector3D HitPntObs; // Hit point on an obstruction (m)
+                                        return PierceSurface(
+                                            obsSurf, state.dataSolarReflectionManager->HitPntRefl, state.dataSolarReflectionManager->URay, HitPntObs);
+                                    });
                                 if (hitObs) {
                                     continue; // Obstruction hit
                                 }
