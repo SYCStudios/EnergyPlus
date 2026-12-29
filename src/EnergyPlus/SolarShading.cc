@@ -4368,7 +4368,7 @@ void CLIPPOLY(EnergyPlusData &state,
     typedef Array2D<Int64>::size_type size_type;
     bool INTFLAG; // For overlap status
     int S;        // Test vertex
-    int KK;       // Duplicate test index
+    int KK = 0;   // Duplicate test index
     int NVOUT;    // Current output length for loops
     int NVTEMP;
 
@@ -5034,9 +5034,9 @@ void CalcPerSolarBeam(EnergyPlusData &state,
 
 std::size_t SolarBeamResult::bytes() const
 {
-    return sizeof(Real64) * (key.size() + sunlitFrac.size() + sunlitFracWithoutReveal.size() + cosIncAng.size() + sunlitFracHR.size() +
-                             cosIncAngHR.size() + outProjSLFracMult.size() + inOutProjSLFracMult.size() + surfSunlitArea.size() +
-                             surfSunCosTheta.size() + backSurfOverlapArea.size()) +
+    return sizeof(Real64) *
+               (key.size() + sunlitFrac.size() + sunlitFracWithoutReveal.size() + cosIncAng.size() + sunlitFracHR.size() + cosIncAngHR.size() +
+                outProjSLFracMult.size() + inOutProjSLFracMult.size() + surfSunlitArea.size() + surfSunCosTheta.size() + backSurfOverlapArea.size()) +
            sizeof(int) * (revealStatus.size() + backSurfNum.size()) + sizeof(std::size_t) * backSurfIndex.size();
 }
 
@@ -5051,16 +5051,14 @@ bool canReuseSolarBeamResults(EnergyPlusData &state)
            state.dataEnvrn->varyingOrientationSched == nullptr && state.dataWindowComplexManager->NumComplexWind == 0;
 }
 
-std::vector<Real64>
-solarBeamKey(EnergyPlusData &state, Real64 const AvgEqOfTime, Real64 const AvgSinSolarDeclin, Real64 const AvgCosSolarDeclin)
+std::vector<Real64> solarBeamKey(EnergyPlusData &state, Real64 const AvgEqOfTime, Real64 const AvgSinSolarDeclin, Real64 const AvgCosSolarDeclin)
 {
     std::vector<Real64> key{AvgEqOfTime, AvgSinSolarDeclin, AvgCosSolarDeclin};
 
     // Shading surface transmittance schedules, in order of first use
     std::vector<Sched::Schedule *> scheds;
     for (auto const &surf : state.dataSurface->Surface) {
-        if (surf.IsTransparent || surf.shadowSurfSched == nullptr ||
-            std::find(scheds.begin(), scheds.end(), surf.shadowSurfSched) != scheds.end()) {
+        if (surf.IsTransparent || surf.shadowSurfSched == nullptr || std::find(scheds.begin(), scheds.end(), surf.shadowSurfSched) != scheds.end()) {
             continue;
         }
         scheds.push_back(surf.shadowSurfSched);
@@ -5126,9 +5124,8 @@ bool restoreSolarBeamResult(EnergyPlusData &state, std::vector<Real64> const &ke
     auto &s_heatBal = state.dataHeatBal;
     auto &s_shading = state.dataSolarShading;
 
-    auto const found = std::find_if(s_shading->solarBeamResults.begin(), s_shading->solarBeamResults.end(), [&key](SolarBeamResult const &stored) {
-        return stored.key == key;
-    });
+    auto const found = std::find_if(
+        s_shading->solarBeamResults.begin(), s_shading->solarBeamResults.end(), [&key](SolarBeamResult const &stored) { return stored.key == key; });
     if (found == s_shading->solarBeamResults.end()) {
         return false;
     }

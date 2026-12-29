@@ -542,7 +542,7 @@ struct SolarShadingData : BaseGlobalStruct
     std::vector<Real64> cos_Phi;
     std::vector<Real64> sin_Theta;
     std::vector<Real64> cos_Theta;
-    std::unique_ptr<std::iostream> shd_stream; // Shading file stream
+    std::unique_ptr<std::iostream> shd_stream;                  // Shading file stream
     std::deque<SolarShading::SolarBeamResult> solarBeamResults; // Results available for reuse, oldest first
     int numSolarBeamReuses = 0;                                 // Number of times a stored result has been used
 
